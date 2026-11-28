@@ -1,0 +1,468 @@
+<Window x:Class="TradePro.MainWindow"
+        x:ClassModifier="internal"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:sys="clr-namespace:System;assembly=mscorlib"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        mc:Ignorable="d"
+        d:DesignWidth="1536" d:DesignHeight="864"
+        Title="Trade Pro  |  매입·매출·미수금 통합관리"
+        WindowStyle="None" FontFamily="Malgun Gothic" FontSize="14"
+        Foreground="#303e53" Background="#eff4f9" UseLayoutRounding="True">
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="40" ResizeBorderThickness="6" GlassFrameThickness="0" />
+    </shell:WindowChrome.WindowChrome>
+
+    <Window.Resources>
+        <SolidColorBrush x:Key="TitleBarBrush" Color="#142336" />
+        <SolidColorBrush x:Key="SidebarBrush" Color="#1d2e43" />
+
+        <Style x:Key="ShellButton" TargetType="{x:Type Button}">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border Background="{TemplateBinding Background}"
+                                Padding="{TemplateBinding Padding}" CornerRadius="5">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Opacity" Value="0.83" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter Property="Opacity" Value="0.68" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.8" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="CaptionButton" TargetType="{x:Type Button}" BasedOn="{StaticResource ShellButton}">
+            <Setter Property="Background" Value="{StaticResource TitleBarBrush}" />
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+            <Setter Property="Width" Value="30" />
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+        </Style>
+
+        <Style x:Key="MenuButton" TargetType="{x:Type Button}" BasedOn="{StaticResource ShellButton}">
+            <Setter Property="Background" Value="{StaticResource SidebarBrush}" />
+            <Setter Property="Height" Value="44" />
+            <Setter Property="Padding" Value="16,0,10,0" />
+            <Setter Property="Margin" Value="11,0,11,5" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+            <Setter Property="ContentTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <StackPanel Orientation="Horizontal">
+                            <Border Width="13" Height="13" CornerRadius="3" BorderThickness="1"
+                                    BorderBrush="#a3b3c7" Background="{StaticResource SidebarBrush}"
+                                    VerticalAlignment="Center" Margin="0,0,15,0" />
+                            <TextBlock Text="{Binding}" FontSize="17" Foreground="#e3eaf4" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="ToolTip" Value="준비 중인 메뉴입니다." />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="MetricCard" TargetType="Border">
+            <Setter Property="Background" Value="White" />
+            <Setter Property="BorderBrush" Value="#dbe3ee" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+        </Style>
+        <Style x:Key="DashboardPanel" TargetType="Border" BasedOn="{StaticResource MetricCard}">
+            <Setter Property="Padding" Value="16,10,16,14" />
+        </Style>
+        <Style x:Key="MetricCaption" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#60738f" />
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="MetricValue" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="28" />
+            <Setter Property="FontWeight" Value="Bold" />
+        </Style>
+        <Style x:Key="MetricNote" TargetType="TextBlock" BasedOn="{StaticResource MetricCaption}">
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style x:Key="DashboardTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="17" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,0,0,8" />
+            <Setter Property="DockPanel.Dock" Value="Top" />
+        </Style>
+        <Style x:Key="AxisLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="#60738f" />
+        </Style>
+        <Style x:Key="DashboardHeader" TargetType="DataGridColumnHeader">
+            <Setter Property="Background" Value="#e0e6ef" />
+            <Setter Property="Foreground" Value="#303e53" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Padding" Value="10,0,8,0" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="DashboardCell" TargetType="TextBlock">
+            <Setter Property="Margin" Value="10,0,7,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style x:Key="DashboardStatusCell" TargetType="TextBlock" BasedOn="{StaticResource DashboardCell}">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Status}" Value="미수">
+                    <Setter Property="Foreground" Value="#e11f26" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="연체">
+                    <Setter Property="Foreground" Value="#e11f26" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="DashboardTable" TargetType="DataGrid">
+            <Setter Property="AutoGenerateColumns" Value="False" />
+            <Setter Property="IsReadOnly" Value="True" />
+            <Setter Property="CanUserAddRows" Value="False" />
+            <Setter Property="CanUserDeleteRows" Value="False" />
+            <Setter Property="CanUserSortColumns" Value="False" />
+            <Setter Property="CanUserReorderColumns" Value="False" />
+            <Setter Property="CanUserResizeColumns" Value="False" />
+            <Setter Property="SelectionMode" Value="Single" />
+            <Setter Property="HeadersVisibility" Value="Column" />
+            <Setter Property="ColumnHeaderHeight" Value="34" />
+            <Setter Property="ColumnHeaderStyle" Value="{StaticResource DashboardHeader}" />
+            <Setter Property="RowHeight" Value="34" />
+            <Setter Property="GridLinesVisibility" Value="None" />
+            <Setter Property="Foreground" Value="#303e53" />
+            <Setter Property="RowBackground" Value="#f5f8fa" />
+            <Setter Property="AlternatingRowBackground" Value="White" />
+            <Setter Property="Background" Value="White" />
+            <Setter Property="BorderBrush" Value="#dbe3ee" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.LayoutTransform>
+            <ScaleTransform x:Name="shellScale" />
+        </Grid.LayoutTransform>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="46" x:Name="titleRow" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="34" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="232" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <DockPanel Grid.ColumnSpan="2" Background="{StaticResource TitleBarBrush}">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="0,0,19,0">
+                <Button Style="{StaticResource CaptionButton}" Content="&#xE921;" Click="MinimizeWindow"
+                        ToolTip="최소화" AutomationProperties.Name="최소화" />
+                <Button x:Name="maximizeButton" Style="{StaticResource CaptionButton}" Content="&#xE922;" Click="ToggleMaximize"
+                        ToolTip="최대화" AutomationProperties.Name="최대화" />
+                <Button Style="{StaticResource CaptionButton}" Content="&#xE8BB;" Click="CloseWindow"
+                        ToolTip="닫기" AutomationProperties.Name="닫기" />
+            </StackPanel>
+            <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
+                       d:Text="Trade Pro  |  매입·매출·미수금 통합관리"
+                       Margin="21,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       FontSize="19" FontWeight="SemiBold" Foreground="White" />
+        </DockPanel>
+
+        <Grid Grid.Row="1" Background="{StaticResource SidebarBrush}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="86" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <StackPanel Margin="26,14,0,0">
+                <TextBlock Text="Trade Pro" FontSize="29" FontWeight="SemiBold" Foreground="White" />
+                <TextBlock Text="BUSINESS MANAGEMENT" FontSize="11" Foreground="#a3b3c7" Margin="0,3,0,0" />
+            </StackPanel>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="sideMenu" Button.Click="Navigate">
+                    <Button x:Name="dashboardMenu" Style="{StaticResource MenuButton}" Content="대시보드"
+                            d:Background="#2563eb" AutomationProperties.Name="대시보드" />
+                    <Button Style="{StaticResource MenuButton}" Content="거래처 관리" />
+                    <Button Style="{StaticResource MenuButton}" Content="상품 관리" />
+                    <Button Style="{StaticResource MenuButton}" Content="매입 관리" />
+                    <Button Style="{StaticResource MenuButton}" Content="매출 관리" AutomationProperties.Name="매출 관리" />
+                    <Button Style="{StaticResource MenuButton}" Content="입금 관리" />
+                    <Button Style="{StaticResource MenuButton}" Content="출금 관리" />
+                    <Button Style="{StaticResource MenuButton}" Content="미수금 관리" AutomationProperties.Name="미수금 관리" />
+                    <Button Style="{StaticResource MenuButton}" Content="미지급금 관리" />
+                    <Button Style="{StaticResource MenuButton}" Content="거래처별 원장" />
+                    <Button Style="{StaticResource MenuButton}" Content="통계 및 분석" />
+                    <Button Style="{StaticResource MenuButton}" Content="백업 및 복원" />
+                    <Button Style="{StaticResource MenuButton}" Content="환경설정" />
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <Grid Grid.Row="1" Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="58" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <DockPanel Background="White">
+                <TextBlock x:Name="headerDate" DockPanel.Dock="Right" d:Text="2026년 11월 28일"
+                           VerticalAlignment="Center" Margin="12,0,25,0" Foreground="#60738f" />
+                <TextBlock x:Name="heading" d:Text="대시보드" VerticalAlignment="Center"
+                           Margin="25,0,0,0" FontSize="26" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+            <Grid Grid.Row="1" Margin="25,11,25,17">
+                <Grid x:Name="body" Visibility="Collapsed" />
+                <Grid x:Name="dashboard">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="24" />
+                        <RowDefinition Height="12" />
+                        <RowDefinition Height="122" />
+                        <RowDefinition Height="14" />
+                        <RowDefinition Height="1.15*" />
+                        <RowDefinition Height="14" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock x:Name="monthHeading" Style="{StaticResource MetricCaption}" FontWeight="SemiBold"
+                               d:Text="2026년 11월 경영 현황" />
+                    <Grid Grid.Row="2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="salesCard" Grid.Column="0" Style="{StaticResource MetricCard}">
+                            <Grid>
+                                <Grid Margin="18,10,12,10">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="21" />
+                                        <RowDefinition Height="43" />
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="19" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Text="당월 매출액" Style="{StaticResource MetricCaption}" />
+                                    <Viewbox Grid.Row="1" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                        <TextBlock x:Name="salesAmount" Style="{StaticResource MetricValue}"
+                                                   Foreground="#2563eb" d:Text="25,800,000 원" />
+                                    </Viewbox>
+                                    <TextBlock x:Name="salesNote" Grid.Row="3" Style="{StaticResource MetricNote}" d:Text="전월 대비 +12.5%" />
+                                </Grid>
+                                <Border Width="6" HorizontalAlignment="Left" Background="#2563eb" CornerRadius="3" />
+                            </Grid>
+                        </Border>
+                        <Border x:Name="purchaseCard" Grid.Column="2" Style="{StaticResource MetricCard}">
+                            <Grid>
+                                <Grid Margin="18,10,12,10">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="21" />
+                                        <RowDefinition Height="43" />
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="19" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Text="당월 매입액" Style="{StaticResource MetricCaption}" />
+                                    <Viewbox Grid.Row="1" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                        <TextBlock x:Name="purchaseAmount" Style="{StaticResource MetricValue}"
+                                                   Foreground="#00966d" d:Text="16,500,000 원" />
+                                    </Viewbox>
+                                    <TextBlock x:Name="purchaseNote" Grid.Row="3" Style="{StaticResource MetricNote}" d:Text="전월 대비 +5.2%" />
+                                </Grid>
+                                <Border Width="6" HorizontalAlignment="Left" Background="#00966d" CornerRadius="3" />
+                            </Grid>
+                        </Border>
+                        <Border x:Name="receivableCard" Grid.Column="4" Style="{StaticResource MetricCard}">
+                            <Grid>
+                                <Grid Margin="18,10,12,10">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="21" />
+                                        <RowDefinition Height="43" />
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="19" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Text="총 미수금" Style="{StaticResource MetricCaption}" />
+                                    <Viewbox Grid.Row="1" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                        <TextBlock x:Name="receivableAmount" Style="{StaticResource MetricValue}"
+                                                   Foreground="#e11f26" d:Text="8,350,000 원" />
+                                    </Viewbox>
+                                    <TextBlock x:Name="receivableNote" Grid.Row="3" Style="{StaticResource MetricNote}" d:Text="연체 2,975,000원" />
+                                </Grid>
+                                <Border Width="6" HorizontalAlignment="Left" Background="#e11f26" CornerRadius="3" />
+                            </Grid>
+                        </Border>
+                        <Border x:Name="payableCard" Grid.Column="6" Style="{StaticResource MetricCard}">
+                            <Grid>
+                                <Grid Margin="18,10,12,10">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="21" />
+                                        <RowDefinition Height="43" />
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="19" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Text="총 미지급금" Style="{StaticResource MetricCaption}" />
+                                    <Viewbox Grid.Row="1" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                        <TextBlock x:Name="payableAmount" Style="{StaticResource MetricValue}"
+                                                   Foreground="#d97706" d:Text="4,250,000 원" />
+                                    </Viewbox>
+                                    <TextBlock x:Name="payableNote" Grid.Row="3" Style="{StaticResource MetricNote}" d:Text="지급 예정 5건" />
+                                </Grid>
+                                <Border Width="6" HorizontalAlignment="Left" Background="#d97706" CornerRadius="3" />
+                            </Grid>
+                        </Border>
+                    </Grid>
+                    <Grid Grid.Row="4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="64*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="36*" />
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="monthlyChartPanel" Style="{StaticResource DashboardPanel}">
+                            <DockPanel>
+                                <TextBlock Text="월별 매입·매출 현황" Style="{StaticResource DashboardTitle}" />
+                                <Viewbox Stretch="Fill" ToolTip="파란색 막대는 매출, 초록색 막대는 매입입니다.">
+                                    <Canvas Width="760" Height="226">
+                                        <Path Stroke="#dbe3ee" Data="M46,11 H747 M46,58.5 H747 M46,106 H747 M46,153.5 H747 M46,201 H747" />
+                                        <TextBlock x:Name="axisTick4" Canvas.Top="4" Width="36" TextAlignment="Right"
+                                                   Style="{StaticResource AxisLabel}" d:Text="40백만" />
+                                        <TextBlock x:Name="axisTick3" Canvas.Top="51.5" Width="36" TextAlignment="Right"
+                                                   Style="{StaticResource AxisLabel}" d:Text="30백만" />
+                                        <TextBlock x:Name="axisTick2" Canvas.Top="99" Width="36" TextAlignment="Right"
+                                                   Style="{StaticResource AxisLabel}" d:Text="20백만" />
+                                        <TextBlock x:Name="axisTick1" Canvas.Top="146.5" Width="36" TextAlignment="Right"
+                                                   Style="{StaticResource AxisLabel}" d:Text="10백만" />
+                                        <TextBlock x:Name="axisTick0" Canvas.Top="194" Width="36" TextAlignment="Right"
+                                                   Style="{StaticResource AxisLabel}" d:Text="0백만" />
+                                        <Path x:Name="monthlySalesBars" Fill="#2563eb"
+                                              d:Data="M66,201 V125 Q66,122 69,122 H83 Q86,122 86,125 V201 Z M127,201 V119 Q127,116 130,116 H144 Q147,116 147,119 V201 Z M188,201 V109 Q188,106 191,106 H205 Q208,106 208,109 V201 Z M249,201 V129 Q249,126 252,126 H266 Q269,126 269,129 V201 Z M310,201 V99 Q310,96 313,96 H327 Q330,96 330,99 V201 Z M371,201 V116 Q371,113 374,113 H388 Q391,113 391,116 V201 Z M432,201 V97 Q432,94 435,94 H449 Q452,94 452,97 V201 Z M493,201 V104 Q493,101 496,101 H510 Q513,101 513,104 V201 Z M554,201 V84 Q554,81 557,81 H571 Q574,81 574,84 V201 Z M615,201 V95 Q615,92 618,92 H632 Q635,92 635,95 V201 Z M676,201 V81 Q676,78 679,78 H693 Q696,78 696,81 V201 Z" />
+                                        <Path x:Name="monthlyPurchaseBars" Fill="#00966d"
+                                              d:Data="M88,201 V154 Q88,151 91,151 H105 Q108,151 108,154 V201 Z M149,201 V150 Q149,147 152,147 H166 Q169,147 169,150 V201 Z M210,201 V143 Q210,140 213,140 H227 Q230,140 230,143 V201 Z M271,201 V157 Q271,154 274,154 H288 Q291,154 291,157 V201 Z M332,201 V137 Q332,134 335,134 H349 Q352,134 352,137 V201 Z M393,201 V147 Q393,144 396,144 H410 Q413,144 413,147 V201 Z M454,201 V136 Q454,133 457,133 H471 Q474,133 474,136 V201 Z M515,201 V140 Q515,137 518,137 H532 Q535,137 535,140 V201 Z M576,201 V127 Q576,124 579,124 H593 Q596,124 596,127 V201 Z M637,201 V130 Q637,127 640,127 H654 Q657,127 657,130 V201 Z M698,201 V126 Q698,123 701,123 H715 Q718,123 718,126 V201 Z" />
+                                        <ItemsControl x:Name="monthLabels" Canvas.Left="56" Canvas.Top="206" Width="671">
+                                            <ItemsControl.ItemsSource>
+                                                <x:Array Type="{x:Type sys:String}">
+                                                    <sys:String>1월</sys:String>
+                                                    <sys:String>2월</sys:String>
+                                                    <sys:String>3월</sys:String>
+                                                    <sys:String>4월</sys:String>
+                                                    <sys:String>5월</sys:String>
+                                                    <sys:String>6월</sys:String>
+                                                    <sys:String>7월</sys:String>
+                                                    <sys:String>8월</sys:String>
+                                                    <sys:String>9월</sys:String>
+                                                    <sys:String>10월</sys:String>
+                                                    <sys:String>11월</sys:String>
+                                                </x:Array>
+                                            </ItemsControl.ItemsSource>
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <UniformGrid Rows="1" />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding}" TextAlignment="Center" Style="{StaticResource AxisLabel}" />
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </Canvas>
+                                </Viewbox>
+                            </DockPanel>
+                        </Border>
+                        <Border x:Name="receivableChartPanel" Grid.Column="2" Style="{StaticResource DashboardPanel}">
+                            <DockPanel>
+                                <TextBlock Text="미수금 현황" Style="{StaticResource DashboardTitle}" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid Width="150" Height="150" Margin="0,0,0,14" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <Ellipse x:Name="receivableRing" StrokeThickness="23">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Stroke" Value="#2563eb" />
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <Path x:Name="overdueRing" Stroke="#e11f26" StrokeThickness="23"
+                                              d:Data="M75,11.5 A63.5,63.5 0 0 1 124,115.5" />
+                                        <Viewbox x:Name="receivableCenter" MaxWidth="94" StretchDirection="DownOnly"
+                                                 HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <TextBlock x:Name="receivableCenterAmount" FontSize="20" FontWeight="SemiBold" d:Text="835만원" />
+                                        </Viewbox>
+                                    </Grid>
+                                    <StackPanel Grid.Column="1" Margin="5,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="regularPercent" Foreground="#2563eb" d:Text="정상 미수금 64%" />
+                                        <TextBlock x:Name="regularAmount" Margin="0,4,0,20" FontSize="20" FontWeight="SemiBold"
+                                                   Foreground="#2563eb" d:Text="5,375,000원" />
+                                        <TextBlock x:Name="overduePercent" Foreground="#e11f26" d:Text="연체 미수금 36%" />
+                                        <TextBlock x:Name="overdueAmount" Margin="0,4,0,0" FontSize="20" FontWeight="SemiBold"
+                                                   Foreground="#e11f26" d:Text="2,975,000원" />
+                                    </StackPanel>
+                                </Grid>
+                            </DockPanel>
+                        </Border>
+                    </Grid>
+                    <Grid Grid.Row="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="59*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="41*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource DashboardPanel}">
+                            <DockPanel>
+                                <TextBlock Text="최근 매입·매출 내역" Style="{StaticResource DashboardTitle}" />
+                                <DataGrid x:Name="recentTransactionsTable" Style="{StaticResource DashboardTable}"
+                                          d:ItemsSource="{d:SampleData ItemCount=4}">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="거래일자" Width="*" Binding="{Binding Date, StringFormat=yyyy-MM-dd}" ElementStyle="{StaticResource DashboardCell}" />
+                                        <DataGridTextColumn Header="구분" Width="*" Binding="{Binding Kind}" ElementStyle="{StaticResource DashboardCell}" />
+                                        <DataGridTextColumn Header="거래처명" Width="*" Binding="{Binding Customer}" ElementStyle="{StaticResource DashboardCell}" />
+                                        <DataGridTextColumn Header="거래금액" Width="*" Binding="{Binding Amount, StringFormat=N0}" ElementStyle="{StaticResource DashboardCell}" />
+                                        <DataGridTextColumn Header="결제상태" Width="*" Binding="{Binding Status}" ElementStyle="{StaticResource DashboardStatusCell}" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </DockPanel>
+                        </Border>
+                        <Border Grid.Column="2" Style="{StaticResource DashboardPanel}">
+                            <DockPanel>
+                                <TextBlock Text="거래처별 미수금 현황" Style="{StaticResource DashboardTitle}" />
+                                <DataGrid x:Name="receivableSummaryTable" Style="{StaticResource DashboardTable}"
+                                          d:ItemsSource="{d:SampleData ItemCount=4}">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="거래처" Width="*" Binding="{Binding Customer}" ElementStyle="{StaticResource DashboardCell}" />
+                                        <DataGridTextColumn Header="미수금" Width="*" Binding="{Binding Amount, StringFormat=N0}" ElementStyle="{StaticResource DashboardCell}" />
+                                        <DataGridTextColumn Header="상태" Width="*" Binding="{Binding Status}" ElementStyle="{StaticResource DashboardStatusCell}" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </DockPanel>
+                        </Border>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Grid>
+
+        <DockPanel Grid.Row="2" Grid.ColumnSpan="2" Background="White">
+            <TextBlock x:Name="versionLabel" DockPanel.Dock="Right" VerticalAlignment="Center"
+                       Margin="10,0,25,0" FontSize="12" Foreground="#60738f" d:Text="Trade Pro v1.0.0" />
+            <Ellipse DockPanel.Dock="Left" Width="11" Height="11" VerticalAlignment="Center" Margin="21,0,5,0" Fill="#00966d" />
+            <TextBlock x:Name="status" d:Text="시스템 정상  |  예시 데이터" FontSize="13"
+                       Foreground="#00966d" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+        </DockPanel>
+    </Grid>
+</Window>

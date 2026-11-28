@@ -1,0 +1,640 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shell;
+
+namespace TradePro;
+
+internal sealed partial class MainWindow : Window
+{
+    private static readonly Brush Navy = Ink("#303e53"), Blue = Ink("#2563eb"), Green = Ink("#00966d"),
+        Red = Ink("#e11f26"), BackgroundBrush = Ink("#eff4f9"),
+        Slate = Ink("#60738f"), Line = Ink("#dbe3ee");
+    private static readonly DateTime Today = DateTime.Today;
+    private readonly List<Sale> sales;
+    private readonly List<Purchase> purchases;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        (sales, purchases) = SampleData(Today);
+        if (DesignerProperties.GetIsInDesignMode(this)) return;
+
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        InitializeManagement();
+        ApplyWindowSize();
+
+        headerDate.Text = Today.ToString("yyyy년 M월 d일");
+        var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
+        versionLabel.Text = $"Trade Pro v{version}";
+
+        var chrome = WindowChrome.GetWindowChrome(this);
+        void UpdateScale(double width, double height)
+        {
+            const double referenceWidth = 1536;
+            const double referenceHeight = 864;
+            var factor = Math.Clamp(Math.Min(width / referenceWidth, height / referenceHeight), .35, 1.35);
+            shellScale.ScaleX = shellScale.ScaleY = factor;
+            chrome.CaptionHeight = Math.Max(0, titleRow.Height.Value * factor - chrome.ResizeBorderThickness.Top);
+        }
+        UpdateScale(Width, Height);
+        SizeChanged += (_, e) => UpdateScale(e.NewSize.Width, e.NewSize.Height);
+        StateChanged += (_, _) => UpdateMaximizeButton();
+        Loaded += OpenSavedDatabase;
+        Closed += (_, _) =>
+        {
+            databaseClosed = true;
+            database?.Dispose();
+        };
+        ShowPage("대시보드");
+    }
+
+    private void MinimizeWindow(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
+    private void CloseWindow(object sender, RoutedEventArgs e) => SystemCommands.CloseWindow(this);
+
+    private void ToggleMaximize(object sender, RoutedEventArgs e)
+    {
+        if (WindowState == WindowState.Maximized)
+            SystemCommands.RestoreWindow(this);
+        else
+            SystemCommands.MaximizeWindow(this);
+    }
+
+    private void UpdateMaximizeButton()
+    {
+        var maximized = WindowState == WindowState.Maximized;
+        var name = maximized ? "이전 크기로 복원" : "최대화";
+        maximizeButton.Content = maximized ? "\uE923" : "\uE922";
+        maximizeButton.ToolTip = name;
+        AutomationProperties.SetName(maximizeButton, name);
+    }
+
+    private void Navigate(object sender, RoutedEventArgs e)
+    {
+        if (e.Source is Button { Content: string page }) ShowPage(page);
+    }
+
+    private void ShowPage(string name, string? notice = null, string? selection = null)
+    {
+        heading.Text = name;
+        var dataStatus = databaseStatus;
+        status.Text = notice is null ? dataStatus : $"{notice}  |  {dataStatus}";
+        foreach (var button in sideMenu.Children.OfType<Button>())
+        {
+            if (Equals(button.Content, name))
+                button.Background = Blue;
+            else
+                button.ClearValue(BackgroundProperty);
+        }
+
+        body.Children.Clear();
+        var isDashboard = name == "대시보드";
+        dashboard.Visibility = isDashboard ? Visibility.Visible : Visibility.Collapsed;
+        body.Visibility = isDashboard ? Visibility.Collapsed : Visibility.Visible;
+        if (isDashboard)
+        {
+            RefreshDashboard();
+            return;
+        }
+        body.Children.Add(name switch
+        {
+            "거래처 관리" => CustomerPage(),
+            "상품 관리" => ProductPage(),
+            "매입 관리" => PurchasesPage(),
+            "매출 관리" => SalesPage(selection),
+            "입금 관리" => CashPage(receipt: true),
+            "출금 관리" => CashPage(receipt: false),
+            "미수금 관리" => ReceivablesPage(selection),
+            "미지급금 관리" => PayablesPage(),
+            "거래처별 원장" => LedgerPage(),
+            "통계 및 분석" => StatisticsPage(),
+            "백업 및 복원" => BackupPage(),
+            "환경설정" => SettingsPage(),
+            _ => throw new ArgumentException("지원하지 않는 메뉴입니다.", nameof(name))
+        });
+    }
+
+    private Grid SalesPage(string? selectedNumber)
+    {
+        var page = new Grid();
+        Rows(page, 44, 12, -3, 12, -2);
+        var filter = new DockPanel();
+        var add = ActionButton("+ 전표 등록", Blue, RegisterSale);
+        DockPanel.SetDock(add, Dock.Right);
+        filter.Children.Add(add);
+        var fields = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var from = new DatePicker { Width = 124 };
+        var to = new DatePicker { Width = 124 };
+        var customer = new TextBox { Width = 150, Height = 30, VerticalContentAlignment = VerticalAlignment.Center };
+        var paymentState = new ComboBox { Width = 100, ItemsSource = new[] { "전체", "미결제", "완납" }, SelectedIndex = 0 };
+        AddField(fields, "기간", from);
+        AddField(fields, "–", to);
+        AddField(fields, "거래처", customer);
+        AddField(fields, "상태", paymentState);
+        var list = SaleGrid(Array.Empty<Sale>());
+        var details = ItemGrid();
+        var detailTitle = Label("상품 상세", 16, true);
+        var detailPanel = new DockPanel();
+        DockPanel.SetDock(detailTitle, Dock.Top);
+        detailTitle.Margin = new Thickness(0, 0, 0, 8);
+        detailPanel.Children.Add(detailTitle);
+        detailPanel.Children.Add(details);
+        list.SelectionChanged += (_, _) =>
+        {
+            var sale = list.SelectedItem as Sale;
+            detailTitle.Text = sale is null ? "상품 상세" : $"상품 상세 · {sale.Number} · {sale.Customer}";
+            details.ItemsSource = sale?.Items;
+        };
+
+        void Search(string? number = null)
+        {
+            if (from.SelectedDate > to.SelectedDate)
+            {
+                status.Text = "조회 시작일은 종료일 이전이어야 합니다.";
+                return;
+            }
+            var matches = sales.Where(s =>
+                (from.SelectedDate is null || s.Date >= from.SelectedDate.Value) &&
+                (to.SelectedDate is null || s.Date <= to.SelectedDate.Value) &&
+                s.Customer.Contains(customer.Text.Trim(), StringComparison.CurrentCultureIgnoreCase) &&
+                (paymentState.SelectedIndex == 0 || (paymentState.SelectedIndex == 1 ? s.Balance > 0 : s.Balance == 0)))
+                .OrderByDescending(s => s.Date).ThenByDescending(s => s.Number).ToArray();
+            list.ItemsSource = matches;
+            list.SelectedItem = matches.FirstOrDefault(s => s.Number == number) ?? matches.FirstOrDefault();
+        }
+
+        fields.Children.Add(ActionButton("조회", Blue, () => { Search(); if (!(from.SelectedDate > to.SelectedDate)) status.Text = $"{databaseStatus} · 전표 {list.Items.Count:N0}건"; }));
+        customer.KeyDown += (_, e) => { if (e.Key == Key.Enter) Search(); };
+        filter.Children.Add(fields);
+        Put(page, filter, 0, 0);
+        Put(page, Card("매출전표 목록", list), 2, 0);
+        Put(page, Surface(detailPanel), 4, 0);
+        Search(selectedNumber);
+        return page;
+    }
+
+    private Grid ReceivablesPage(string? selectedCustomer)
+    {
+        var page = new Grid();
+        Columns(page, -2, 12, -3);
+        var accounts = OutstandingAccounts().OrderByDescending(a => a.Balance).ToArray();
+        var customers = Table(accounts, Column("거래처", "Customer", weight: 2), Column("미수금", "Balance", "N0"), Column("연체액", "Overdue", "N0"));
+        Put(page, Card("거래처 미수금", customers), 0, 0);
+        Put(page, new GridSplitter { HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch, Background = Brushes.Transparent, ResizeBehavior = GridResizeBehavior.PreviousAndNext }, 0, 1);
+
+        var right = new Grid();
+        Rows(right, 38, -1, 12, 92, 54);
+        var title = Label("미결제 전표", 16, true);
+        var invoices = Table(null, Column("전표번호", "Number"), Column("매출일", "Date", "yyyy-MM-dd"),
+            Column("결제기한", "Due", "yyyy-MM-dd"), Column("합계", "Total", "N0"), Column("미수금", "Balance", "N0"));
+        var summary = new Grid { Background = BackgroundBrush };
+        Columns(summary, -1, -1, -1);
+        var invoiceTotal = AmountBox(summary, 0, "전표 합계", Navy);
+        var paidTotal = AmountBox(summary, 1, "입금액", Green);
+        var balanceTotal = AmountBox(summary, 2, "미수금", Red);
+        var amount = new TextBox { Width = 130, Height = 34, VerticalContentAlignment = VerticalAlignment.Center };
+        var payments = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        AddField(payments, "입금액 (원)", amount);
+        var pay = ActionButton("입금 등록", Green, () =>
+        {
+            if (invoices.SelectedItem is not Sale invoice) return;
+            if (!TryAmount(amount.Text, invoice.Balance, out var value))
+            {
+                status.Text = $"입금액은 1원 이상 {Won(invoice.Balance)} 이하여야 합니다.";
+                amount.Focus();
+                return;
+            }
+            var entry = new CashEntry(Today, invoice.Customer, invoice.Number, value, true);
+            if (SaveToDatabase(store => store.RecordCash(entry, invoice.Paid)) is { } issue)
+            {
+                status.Text = issue;
+                return;
+            }
+            invoice.Paid += value;
+            cashEntries.Add(entry);
+            ShowPage("미수금 관리", $"{invoice.Number} · {Won(value)} 입금 등록", invoice.Customer);
+        });
+        payments.Children.Add(pay);
+
+        invoices.SelectionChanged += (_, _) =>
+        {
+            var invoice = invoices.SelectedItem as Sale;
+            invoiceTotal.Text = Won(invoice?.Total ?? 0);
+            paidTotal.Text = Won(invoice?.Paid ?? 0);
+            balanceTotal.Text = Won(invoice?.Balance ?? 0);
+            amount.Text = invoice?.Balance.ToString("N0") ?? "";
+            amount.IsEnabled = pay.IsEnabled = invoice is not null;
+        };
+        customers.SelectionChanged += (_, _) =>
+        {
+            var account = customers.SelectedItem as Account;
+            title.Text = account is null ? "미결제 전표" : $"{account.Customer} · 미결제 전표";
+            invoices.ItemsSource = account is null ? null : sales.Where(s => s.Customer == account.Customer && s.Balance > 0).OrderBy(s => s.Due).ToArray();
+            invoices.SelectedIndex = invoices.Items.Count > 0 ? 0 : -1;
+        };
+        customers.SelectedItem = accounts.FirstOrDefault(a => a.Customer == selectedCustomer) ?? accounts.FirstOrDefault();
+        if (accounts.Length == 0) amount.IsEnabled = pay.IsEnabled = false;
+        Put(right, title, 0, 0);
+        Put(right, invoices, 1, 0);
+        Put(right, summary, 3, 0);
+        Put(right, payments, 4, 0);
+        Put(page, Surface(right), 0, 2);
+        return page;
+    }
+
+
+    private void RegisterSale()
+    {
+        var dialog = new Window
+        {
+            Owner = this, Title = "매출전표 등록", Width = 1040, Height = 680, MinWidth = 820, MinHeight = 550,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
+            Background = BackgroundBrush, FontFamily = FontFamily, FontSize = FontSize, Foreground = Navy
+        };
+        var page = new Grid { Margin = new Thickness(16) };
+        Rows(page, 150, 12, -1, 12, 116);
+        var fields = new Grid();
+        Columns(fields, -1, -1, -1);
+        Rows(fields, -1, -1);
+        var date = new DatePicker { SelectedDate = Today };
+        var customer = new ComboBox { IsEditable = true, ItemsSource = CustomerNames().ToArray() };
+        var manager = new TextBox();
+        var memo = new TextBox();
+        Put(fields, Input("매출일", date), 0, 0);
+        Put(fields, Input("거래처", customer), 0, 1);
+        Put(fields, Input("담당자", manager), 0, 2);
+        Put(fields, Input("비고", memo), 1, 0, 3);
+        Put(page, Card("전표 기본 정보", fields), 0, 0);
+
+        var lines = new System.Collections.ObjectModel.ObservableCollection<DraftLine> { new() };
+        var list = Table(lines, Editable("상품명", nameof(DraftLine.Product), 3), Editable("수량", nameof(DraftLine.Quantity), 1),
+            Editable("단가 (원)", nameof(DraftLine.Price), 2), Column("공급가액", nameof(DraftLine.Supply), "N0"));
+        list.IsReadOnly = false;
+        var editor = new DockPanel();
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+        var catalog = new ComboBox { Width = 190, ItemsSource = products.Keys.Order(StringComparer.CurrentCultureIgnoreCase).ToArray() };
+        AddField(toolbar, "등록 상품", catalog);
+        toolbar.Children.Add(ActionButton("+ 상품 추가", Blue, () =>
+        {
+            var line = lines.FirstOrDefault(row => row.Empty);
+            if (line is null)
+            {
+                line = new DraftLine();
+                lines.Add(line);
+            }
+            if (catalog.SelectedItem is string itemName)
+            {
+                line.Product = itemName;
+                line.Quantity = "1";
+                line.Price = products[itemName].ToString();
+            }
+            list.SelectedItem = line;
+            list.ScrollIntoView(line);
+            list.CurrentCell = new DataGridCellInfo(line, list.Columns[0]);
+            list.Focus();
+            list.BeginEdit();
+        }));
+        var remove = ActionButton("선택 삭제", Red, () =>
+        {
+            if (list.SelectedItem is DraftLine row)
+            {
+                list.CancelEdit(DataGridEditingUnit.Cell);
+                list.CancelEdit(DataGridEditingUnit.Row);
+                lines.Remove(row);
+            }
+        });
+        remove.Margin = new Thickness(8, 0, 0, 0);
+        remove.IsEnabled = false;
+        list.SelectionChanged += (_, _) => remove.IsEnabled = list.SelectedItem is DraftLine;
+        toolbar.Children.Add(remove);
+        DockPanel.SetDock(toolbar, Dock.Top);
+        editor.Children.Add(toolbar);
+        editor.Children.Add(list);
+        Put(page, Card("상품 목록", editor), 2, 0);
+
+        var footer = new Grid();
+        Columns(footer, -1, -2);
+        var message = Label("", 13, false, Red);
+        message.TextWrapping = TextWrapping.Wrap;
+        Put(footer, message, 0, 0);
+        var right = new Grid();
+        Rows(right, -1, 40);
+        var amounts = new Grid { Background = Brushes.White };
+        Columns(amounts, -1, -1, -1, -1);
+        var supply = AmountBox(amounts, 0, "공급가액", Navy);
+        var tax = AmountBox(amounts, 1, "부가세", Navy);
+        var total = AmountBox(amounts, 2, "전표 합계", Blue);
+        var debt = AmountBox(amounts, 3, "미수금", Red);
+        Put(right, amounts, 0, 0);
+
+        void UpdateAmounts()
+        {
+            var subtotal = lines.Sum(l => l.Supply);
+            var vat = Vat(subtotal);
+            supply.Text = Won(subtotal);
+            tax.Text = Won(vat);
+            total.Text = debt.Text = Won(subtotal + vat);
+        }
+        void LineChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(DraftLine.Supply)) UpdateAmounts();
+        }
+        lines[0].PropertyChanged += LineChanged;
+        lines.CollectionChanged += (_, e) =>
+        {
+            if (e.OldItems is not null) foreach (DraftLine row in e.OldItems) row.PropertyChanged -= LineChanged;
+            if (e.NewItems is not null) foreach (DraftLine row in e.NewItems) row.PropertyChanged += LineChanged;
+            UpdateAmounts();
+        };
+        UpdateAmounts();
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom };
+        var cancel = ActionButton("취소", Slate, () => dialog.DialogResult = false);
+        cancel.IsCancel = true;
+        buttons.Children.Add(cancel);
+        Sale? result = null;
+        var save = ActionButton("저장", Blue, () =>
+        {
+            if (!list.CommitEdit(DataGridEditingUnit.Cell, true) || !list.CommitEdit(DataGridEditingUnit.Row, true)) return;
+            if (date.SelectedDate is not DateTime saleDate || saleDate > Today || customer.Text.Trim().Length == 0)
+            {
+                message.Text = "오늘까지의 매출일과 거래처를 입력하세요.";
+                return;
+            }
+            var entered = lines.Where(l => !l.Empty).ToArray();
+            if (entered.Length == 0 || entered.Any(l => string.IsNullOrWhiteSpace(l.Product) || l.Supply == 0))
+            {
+                message.Text = "상품명, 수량(1~1,000,000), 양수 정수 단가를 입력하세요.";
+                return;
+            }
+            var name = customer.Text.Trim();
+            name = CustomerNames().FirstOrDefault(s => s.Equals(name, StringComparison.CurrentCultureIgnoreCase)) ?? name;
+            var sale = new Sale(NextInvoiceNumber("S", sales.Select(sale => sale.Number)), saleDate, name, manager.Text.Trim(), memo.Text.Trim(),
+                entered.Select(l => new Item(l.Product.Trim(), int.Parse(l.Quantity), int.Parse(l.Price))).ToArray(), 0);
+            string? number = null;
+            if (SaveToDatabase(store => number = store.InsertSale(sale)) is { } issue)
+            {
+                message.Text = issue;
+                return;
+            }
+            result = number is null || number == sale.Number ? sale :
+                new Sale(number, sale.Date, sale.Customer, sale.Manager, sale.Memo, sale.Items, sale.Paid);
+            dialog.DialogResult = true;
+        });
+        save.Margin = new Thickness(8, 0, 0, 0);
+        buttons.Children.Add(save);
+        Put(right, buttons, 1, 0);
+        Put(footer, right, 0, 1);
+        Put(page, footer, 4, 0);
+        dialog.Content = page;
+        if (dialog.ShowDialog() == true && result is not null)
+        {
+            sales.Add(result);
+            foreach (var item in result.Items)
+                products.TryAdd(item.Product, item.Price);
+            ShowPage("매출 관리", $"{result.Number} 저장 완료", result.Number);
+        }
+    }
+
+    private static DataGrid SaleGrid(System.Collections.IEnumerable entries) => Table(entries,
+        Column("일자", "Date", "yyyy-MM-dd"), Column("전표번호", "Number"), Column("거래처", "Customer", weight: 1.5),
+        Column("담당자", "Manager"), Column("매출액", "Total", "N0"), Column("미수금", "Balance", "N0"));
+
+    private static DataGrid ItemGrid() => Table(null, Column("상품명", "Product", weight: 2),
+        Column("수량", "Quantity", "N0"), Column("단가", "Price", "N0"), Column("공급가액", "Supply", "N0"));
+
+    private static DataGrid Table(System.Collections.IEnumerable? source, params DataGridColumn[] columns)
+    {
+        var grid = new DataGrid
+        {
+            ItemsSource = source, AutoGenerateColumns = false, IsReadOnly = true, CanUserAddRows = false,
+            CanUserDeleteRows = false, SelectionMode = DataGridSelectionMode.Single, HeadersVisibility = DataGridHeadersVisibility.Column,
+            GridLinesVisibility = DataGridGridLinesVisibility.Horizontal, HorizontalGridLinesBrush = Line, RowHeight = 34,
+            ColumnHeaderHeight = 34, Background = Brushes.White, BorderBrush = Line, AlternatingRowBackground = BackgroundBrush
+        };
+        foreach (var column in columns) grid.Columns.Add(column);
+        return grid;
+    }
+
+    private static DataGridTextColumn Column(string title, string path, string? format = null, double weight = 1) => new()
+    {
+        Header = title, Binding = new Binding(path) { Mode = BindingMode.OneWay, StringFormat = format },
+        Width = new DataGridLength(weight, DataGridLengthUnitType.Star), IsReadOnly = true
+    };
+
+    private static DataGridTextColumn Editable(string title, string path, double weight) => new()
+    {
+        Header = title, Binding = new Binding(path) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged },
+        Width = new DataGridLength(weight, DataGridLengthUnitType.Star)
+    };
+
+    private static Border Card(string title, UIElement content)
+    {
+        var panel = new DockPanel();
+        var label = Label(title, 15, true);
+        label.Margin = new Thickness(0, 0, 0, 8);
+        DockPanel.SetDock(label, Dock.Top);
+        panel.Children.Add(label);
+        panel.Children.Add(content);
+        return Surface(panel);
+    }
+
+    private static Border Surface(UIElement content) => new()
+    {
+        Child = content, Background = Brushes.White, BorderBrush = Line, BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(8), Padding = new Thickness(12)
+    };
+
+    private static TextBlock AmountBox(Grid parent, int column, string name, Brush color)
+    {
+        var panel = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+        panel.Children.Add(Label(name, 12, false, Slate));
+        var value = Label(Won(0), 17, true, color);
+        panel.Children.Add(value);
+        Put(parent, panel, 0, column);
+        return value;
+    }
+
+    private static void AddField(Panel parent, string title, FrameworkElement field)
+    {
+        var label = Label(title, 13, false, Slate);
+        label.Margin = new Thickness(0, 0, 6, 0);
+        parent.Children.Add(label);
+        field.Margin = new Thickness(0, 0, 12, 0);
+        field.VerticalAlignment = VerticalAlignment.Center;
+        parent.Children.Add(field);
+    }
+
+    private static FrameworkElement Input(string name, Control field)
+    {
+        var panel = new DockPanel { Margin = new Thickness(0, 0, 12, 4) };
+        var label = Label(name, 12, false, Slate);
+        DockPanel.SetDock(label, Dock.Top);
+        panel.Children.Add(label);
+        field.VerticalContentAlignment = VerticalAlignment.Center;
+        panel.Children.Add(field);
+        return panel;
+    }
+
+    private static Button ActionButton(string title, Brush color, Action action)
+    {
+        var button = new Button
+        {
+            Content = title, Background = color, Foreground = Brushes.White,
+            Padding = new Thickness(14, 0, 14, 0), MinHeight = 32, BorderThickness = new Thickness(0), Cursor = Cursors.Hand
+        };
+        var template = new ControlTemplate(typeof(Button));
+        var box = new FrameworkElementFactory(typeof(Border));
+        box.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+        box.SetBinding(Border.BackgroundProperty, new Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
+        box.SetBinding(Border.PaddingProperty, new Binding("Padding") { RelativeSource = RelativeSource.TemplatedParent });
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetBinding(HorizontalAlignmentProperty, new Binding("HorizontalContentAlignment") { RelativeSource = RelativeSource.TemplatedParent });
+        presenter.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        box.AppendChild(presenter);
+        template.VisualTree = box;
+        foreach (var (property, opacity) in new[] { (IsMouseOverProperty, .83), (Button.IsPressedProperty, .68), (IsEnabledProperty, .42) })
+        {
+            var trigger = new Trigger { Property = property, Value = property != IsEnabledProperty };
+            trigger.Setters.Add(new Setter(OpacityProperty, opacity));
+            template.Triggers.Add(trigger);
+        }
+        button.Template = template;
+        button.Click += (_, _) => action();
+        return button;
+    }
+
+    private static TextBlock Label(string text, double size = 14, bool bold = false, Brush? color = null) => new()
+    {
+        Text = text, FontSize = size, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+        Foreground = color ?? Navy, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
+    };
+
+    private static void Rows(Grid grid, params double[] sizes)
+    {
+        foreach (var size in sizes) grid.RowDefinitions.Add(new RowDefinition { Height = Length(size) });
+    }
+
+    private static void Columns(Grid grid, params double[] sizes)
+    {
+        foreach (var size in sizes) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = Length(size) });
+    }
+
+    private static GridLength Length(double size) => size < 0 ? new GridLength(-size, GridUnitType.Star) : new GridLength(size);
+    private static void Put(Grid grid, UIElement child, int row, int column, int columnSpan = 1)
+    {
+        Grid.SetRow(child, row);
+        Grid.SetColumn(child, column);
+        Grid.SetColumnSpan(child, columnSpan);
+        grid.Children.Add(child);
+    }
+
+    private static Brush Ink(string hex)
+    {
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static bool SameMonth(DateTime first, DateTime second) => first.Year == second.Year && first.Month == second.Month;
+    private static string Won(long value) => $"{value:N0}원";
+    private static long Vat(long supply) => supply / 10;
+
+    private IEnumerable<Account> OutstandingAccounts() => sales
+        .Where(s => s.Balance > 0)
+        .OrderByDescending(s => s.Date)
+        .GroupBy(s => s.Customer)
+        .Select(group => new Account(group.Key, group.Sum(s => s.Balance), group.Where(s => s.IsOverdue).Sum(s => s.Balance)));
+
+    private static (List<Sale> Sales, List<Purchase> Purchases) SampleData(DateTime date)
+    {
+        var sales = new List<Sale>
+        {
+            new("S-1001", date, "대한상사", "김민수", "정기 납품",
+                [new("복사용지 A4", 36, 25000), new("파일 홀더", 50, 6000)], 1_295_000),
+            new("S-1002", date.AddDays(-1), "한국유통", "이서연", "", [new("택배 상자", 250, 8000)], 0),
+            new("S-1003", date.AddDays(-4), "미래산업", "박지훈", "", [new("라벨 용지", 300, 12000)], 810_000),
+            new("S-1004", date.AddDays(-45), "대한상사", "김민수", "", [new("파일 홀더", 500, 6000)], 325_000)
+        };
+        var purchases = new List<Purchase>
+        {
+            new(date, "동양산업", 850_000, 850_000),
+            new(date.AddDays(-1), "미래산업", 1_500_000, 0),
+            new(date.AddDays(-5), "미래산업", 900_000, 0),
+            new(date.AddDays(-8), "동양산업", 700_000, 0),
+            new(date.AddDays(-14), "새한문구", 1_950_000, 1_300_000),
+            new(date.AddDays(-19), "새한문구", 500_000, 0)
+        };
+
+        long[] salesByMonth =
+            [16_700_000, 17_800_000, 20_000_000, 15_800_000, 22_000_000, 18_600_000, 22_500_000, 21_000_000, 25_200_000, 22_933_333, 25_800_000, 26_700_000];
+        long[] purchasesByMonth =
+            [10_600_000, 11_400_000, 12_800_000, 10_000_000, 14_200_000, 11_900_000, 14_400_000, 13_400_000, 16_200_000, 15_684_411, 16_500_000, 17_000_000];
+        var current = new DateTime(date.Year, date.Month, 1);
+        var previous = current.AddMonths(-1);
+        var first = new DateTime(date.Year, 1, 1);
+        // Paid demo invoices fill out the history shown on the monthly chart.
+        for (var month = previous < first ? previous : first; month <= current; month = month.AddMonths(1))
+        {
+            var salesTarget = month == current ? 25_800_000 : month == previous ? 22_933_333 : salesByMonth[month.Month - 1];
+            var purchaseTarget = month == current ? 16_500_000 : month == previous ? 15_684_411 : purchasesByMonth[month.Month - 1];
+            var remainingSales = salesTarget - sales.Where(s => SameMonth(s.Date, month)).Sum(s => s.Total);
+            var remainingPurchases = purchaseTarget - purchases.Where(p => SameMonth(p.Date, month)).Sum(p => p.Total);
+            var supply = remainingSales - (remainingSales + 1) / 11;
+            sales.Add(new Sale($"S-{1001 + sales.Count}", month, "정우유통", "이서연", "월 정기 납품",
+                [new("사무용품 세트", 1, (int)supply)], supply + Vat(supply)));
+            purchases.Add(new Purchase(month, "새한문구", remainingPurchases, remainingPurchases));
+        }
+        for (var i = 0; i < purchases.Count; i++)
+            purchases[i] = purchases[i] with { Number = $"P-{1001 + i}" };
+        return (sales, purchases);
+    }
+
+    private sealed record Item(string Product, int Quantity, int Price)
+    {
+        public long Supply => (long)Quantity * Price;
+    }
+
+    private sealed record Purchase(DateTime Date, string Supplier, long Total, long Paid, string Number = "")
+    {
+        public long Balance => Total - Paid;
+    }
+    private sealed record Account(string Customer, long Balance, long Overdue);
+
+    private sealed class Sale(string number, DateTime date, string customer, string manager, string memo, Item[] items, long paid, long? storedTotal = null)
+    {
+        public string Number { get; } = number;
+        public DateTime Date { get; } = date;
+        public DateTime Due => Date.AddDays(30);
+        public string Customer { get; } = customer;
+        public string Manager { get; } = manager;
+        public string Memo { get; } = memo;
+        public Item[] Items { get; } = items;
+        private long Supply { get; } = items.Sum(i => i.Supply);
+        public long Total => storedTotal ?? checked(Supply + Vat(Supply));
+        public long Paid { get; set; } = paid;
+        public long Balance => Total - Paid;
+        public bool IsOverdue => Balance > 0 && Due < Today;
+    }
+
+    private sealed class DraftLine : System.ComponentModel.INotifyPropertyChanged
+    {
+        private string quantity = "", price = "";
+        public string Product { get; set; } = "";
+        public string Quantity { get => quantity; set { quantity = value; Changed(nameof(Quantity)); } }
+        public string Price { get => price; set { price = value; Changed(nameof(Price)); } }
+        public long Supply => int.TryParse(Quantity, out var units) && units is > 0 and <= 1_000_000 &&
+            int.TryParse(Price, out var unitPrice) && unitPrice > 0 ? (long)units * unitPrice : 0;
+        public bool Empty => string.IsNullOrWhiteSpace(Product) && string.IsNullOrWhiteSpace(Quantity) && string.IsNullOrWhiteSpace(Price);
+        public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+        private void Changed(string field)
+        {
+            PropertyChanged?.Invoke(this, new(field));
+            PropertyChanged?.Invoke(this, new(nameof(Supply)));
+        }
+    }
+}
