@@ -413,6 +413,8 @@
                                         <TextBlock x:Name="overduePercent" Foreground="#e11f26" d:Text="연체 미수금 36%" />
                                         <TextBlock x:Name="overdueAmount" Margin="0,4,0,0" FontSize="20" FontWeight="SemiBold"
                                                    Foreground="#e11f26" d:Text="2,975,000원" />
+                                        <TextBlock Text="매출일로 30일 경과된 연체 미수금" Margin="0,4,0,0"
+                                                   FontSize="12" Foreground="#60738f" TextWrapping="Wrap" />
                                     </StackPanel>
                                 </Grid>
                             </DockPanel>

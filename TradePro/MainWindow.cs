@@ -1,4 +1,6 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -15,6 +17,8 @@ internal sealed partial class MainWindow : Window
         Red = Ink("#e11f26"), BackgroundBrush = Ink("#eff4f9"),
         Slate = Ink("#60738f"), Line = Ink("#dbe3ee");
     private static readonly DateTime Today = DateTime.Today;
+    private static readonly Style AmountInputStyle = CreateAmountInputStyle();
+    private static readonly Style AmountCellStyle = CreateAmountInputStyle(DataGridTextColumn.DefaultEditingElementStyle);
     private readonly List<Sale> sales;
     private readonly List<Purchase> purchases;
 
@@ -104,7 +108,7 @@ internal sealed partial class MainWindow : Window
         {
             "거래처 관리" => CustomerPage(),
             "상품 관리" => ProductPage(),
-            "매입 관리" => PurchasesPage(),
+            "매입 관리" => PurchasesPage(selection),
             "매출 관리" => SalesPage(selection),
             "입금 관리" => CashPage(receipt: true),
             "출금 관리" => CashPage(receipt: false),
@@ -196,7 +200,7 @@ internal sealed partial class MainWindow : Window
         var invoiceTotal = AmountBox(summary, 0, "전표 합계", Navy);
         var paidTotal = AmountBox(summary, 1, "입금액", Green);
         var balanceTotal = AmountBox(summary, 2, "미수금", Red);
-        var amount = new TextBox { Width = 130, Height = 34, VerticalContentAlignment = VerticalAlignment.Center };
+        var amount = new TextBox { Style = AmountInputStyle, Width = 130, Height = 34, VerticalContentAlignment = VerticalAlignment.Center };
         var payments = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
         AddField(payments, "입금액 (원)", amount);
         var pay = ActionButton("입금 등록", Green, () =>
@@ -209,13 +213,14 @@ internal sealed partial class MainWindow : Window
                 return;
             }
             var entry = new CashEntry(Today, invoice.Customer, invoice.Number, value, true);
-            if (SaveToDatabase(store => store.RecordCash(entry, invoice.Paid)) is { } issue)
+            long? cashId = null;
+            if (SaveToDatabase(store => cashId = store.RecordCash(entry, invoice.Paid)) is { } issue)
             {
                 status.Text = issue;
                 return;
             }
             invoice.Paid += value;
-            cashEntries.Add(entry);
+            cashEntries.Add(entry with { Id = cashId });
             ShowPage("미수금 관리", $"{invoice.Number} · {Won(value)} 입금 등록", invoice.Customer);
         });
         payments.Children.Add(pay);
@@ -226,7 +231,7 @@ internal sealed partial class MainWindow : Window
             invoiceTotal.Text = Won(invoice?.Total ?? 0);
             paidTotal.Text = Won(invoice?.Paid ?? 0);
             balanceTotal.Text = Won(invoice?.Balance ?? 0);
-            amount.Text = invoice?.Balance.ToString("N0") ?? "";
+            amount.Text = invoice is null ? "" : FormatAmount(invoice.Balance);
             amount.IsEnabled = pay.IsEnabled = invoice is not null;
         };
         customers.SelectionChanged += (_, _) =>
@@ -270,93 +275,46 @@ internal sealed partial class MainWindow : Window
         Put(fields, Input("비고", memo), 1, 0, 3);
         Put(page, Card("전표 기본 정보", fields), 0, 0);
 
-        var lines = new System.Collections.ObjectModel.ObservableCollection<DraftLine> { new() };
-        var list = Table(lines, Editable("상품명", nameof(DraftLine.Product), 3), Editable("수량", nameof(DraftLine.Quantity), 1),
-            Editable("단가 (원)", nameof(DraftLine.Price), 2), Column("공급가액", nameof(DraftLine.Supply), "N0"));
-        list.IsReadOnly = false;
-        var editor = new DockPanel();
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-        var catalog = new ComboBox { Width = 190, ItemsSource = products.Keys.Order(StringComparer.CurrentCultureIgnoreCase).ToArray() };
-        AddField(toolbar, "등록 상품", catalog);
-        toolbar.Children.Add(ActionButton("+ 상품 추가", Blue, () =>
-        {
-            var line = lines.FirstOrDefault(row => row.Empty);
-            if (line is null)
-            {
-                line = new DraftLine();
-                lines.Add(line);
-            }
-            if (catalog.SelectedItem is string itemName)
-            {
-                line.Product = itemName;
-                line.Quantity = "1";
-                line.Price = products[itemName].ToString();
-            }
-            list.SelectedItem = line;
-            list.ScrollIntoView(line);
-            list.CurrentCell = new DataGridCellInfo(line, list.Columns[0]);
-            list.Focus();
-            list.BeginEdit();
-        }));
-        var remove = ActionButton("선택 삭제", Red, () =>
-        {
-            if (list.SelectedItem is DraftLine row)
-            {
-                list.CancelEdit(DataGridEditingUnit.Cell);
-                list.CancelEdit(DataGridEditingUnit.Row);
-                lines.Remove(row);
-            }
-        });
-        remove.Margin = new Thickness(8, 0, 0, 0);
-        remove.IsEnabled = false;
-        list.SelectionChanged += (_, _) => remove.IsEnabled = list.SelectedItem is DraftLine;
-        toolbar.Children.Add(remove);
-        DockPanel.SetDock(toolbar, Dock.Top);
-        editor.Children.Add(toolbar);
-        editor.Children.Add(list);
-        Put(page, Card("상품 목록", editor), 2, 0);
-
+        var lines = new ObservableCollection<DraftLine> { new() };
         var footer = new Grid();
-        Columns(footer, -1, -2);
+        Rows(footer, -1, 40);
         var message = Label("", 13, false, Red);
         message.TextWrapping = TextWrapping.Wrap;
-        Put(footer, message, 0, 0);
-        var right = new Grid();
-        Rows(right, -1, 40);
+        message.Margin = new Thickness(0, 0, 12, 0);
         var amounts = new Grid { Background = Brushes.White };
-        Columns(amounts, -1, -1, -1, -1);
-        var supply = AmountBox(amounts, 0, "공급가액", Navy);
-        var tax = AmountBox(amounts, 1, "부가세", Navy);
-        var total = AmountBox(amounts, 2, "전표 합계", Blue);
-        var debt = AmountBox(amounts, 3, "미수금", Red);
-        Put(right, amounts, 0, 0);
+        Columns(amounts, -1.35, -1, -1, -1, -1);
+        var receipt = new PaymentInput("입금액 (원)", "전액 입금");
+        Put(amounts, receipt, 0, 0);
+        var supply = AmountBox(amounts, 1, "공급가액", Navy);
+        var tax = AmountBox(amounts, 2, "부가세", Navy);
+        var total = AmountBox(amounts, 3, "전표 합계", Blue);
+        var debt = AmountBox(amounts, 4, "미수금", Red);
+        Put(footer, amounts, 0, 0);
+
+        void UpdateBalance() => debt.Text = receipt.Balance is long balance ? Won(balance) : "—";
 
         void UpdateAmounts()
         {
             var subtotal = lines.Sum(l => l.Supply);
             var vat = Vat(subtotal);
+            var invoiceTotal = subtotal + vat;
             supply.Text = Won(subtotal);
             tax.Text = Won(vat);
-            total.Text = debt.Text = Won(subtotal + vat);
+            total.Text = Won(invoiceTotal);
+            receipt.SetTotal(invoiceTotal);
+            UpdateBalance();
         }
-        void LineChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
-        {
-            if (e.PropertyName == nameof(DraftLine.Supply)) UpdateAmounts();
-        }
-        lines[0].PropertyChanged += LineChanged;
-        lines.CollectionChanged += (_, e) =>
-        {
-            if (e.OldItems is not null) foreach (DraftLine row in e.OldItems) row.PropertyChanged -= LineChanged;
-            if (e.NewItems is not null) foreach (DraftLine row in e.NewItems) row.PropertyChanged += LineChanged;
-            UpdateAmounts();
-        };
-        UpdateAmounts();
+
+        receipt.Changed += UpdateBalance;
+        var (editor, list) = CreateItemEditor(dialog, lines, "공급가액", UpdateAmounts);
+        Put(page, editor, 2, 0);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom };
         var cancel = ActionButton("취소", Slate, () => dialog.DialogResult = false);
         cancel.IsCancel = true;
         buttons.Children.Add(cancel);
         Sale? result = null;
+        long? receiptId = null;
         var save = ActionButton("저장", Blue, () =>
         {
             if (!list.CommitEdit(DataGridEditingUnit.Cell, true) || !list.CommitEdit(DataGridEditingUnit.Row, true)) return;
@@ -374,9 +332,17 @@ internal sealed partial class MainWindow : Window
             var name = customer.Text.Trim();
             name = CustomerNames().FirstOrDefault(s => s.Equals(name, StringComparison.CurrentCultureIgnoreCase)) ?? name;
             var sale = new Sale(NextInvoiceNumber("S", sales.Select(sale => sale.Number)), saleDate, name, manager.Text.Trim(), memo.Text.Trim(),
-                entered.Select(l => new Item(l.Product.Trim(), int.Parse(l.Quantity), int.Parse(l.Price))).ToArray(), 0);
+                entered.Select(l => l.ToItem()).ToArray(), 0);
+            receipt.SetTotal(sale.Total);
+            if (receipt.Amount is not long paid)
+            {
+                message.Text = $"입금액은 0원 이상 {Won(sale.Total)} 이하의 정수로 입력하세요.";
+                receipt.FocusAmount();
+                return;
+            }
+            sale.Paid = paid;
             string? number = null;
-            if (SaveToDatabase(store => number = store.InsertSale(sale)) is { } issue)
+            if (SaveToDatabase(store => (number, receiptId) = store.InsertSale(sale, Today)) is { } issue)
             {
                 message.Text = issue;
                 return;
@@ -387,25 +353,173 @@ internal sealed partial class MainWindow : Window
         });
         save.Margin = new Thickness(8, 0, 0, 0);
         buttons.Children.Add(save);
-        Put(right, buttons, 1, 0);
-        Put(footer, right, 0, 1);
+        var commands = new DockPanel();
+        DockPanel.SetDock(buttons, Dock.Right);
+        commands.Children.Add(buttons);
+        commands.Children.Add(message);
+        Put(footer, commands, 1, 0);
         Put(page, footer, 4, 0);
         dialog.Content = page;
         if (dialog.ShowDialog() == true && result is not null)
         {
             sales.Add(result);
+            if (result.Paid > 0)
+                cashEntries.Add(new CashEntry(Today, result.Customer, result.Number, result.Paid, true) { Id = receiptId });
             foreach (var item in result.Items)
                 products.TryAdd(item.Product, item.Price);
             ShowPage("매출 관리", $"{result.Number} 저장 완료", result.Number);
         }
     }
 
+    private sealed class PaymentInput : StackPanel
+    {
+        private readonly TextBox amount = new() { Style = AmountInputStyle, MinHeight = 24, VerticalContentAlignment = VerticalAlignment.Center };
+        private readonly CheckBox full;
+        private long? total;
+        private string manualAmount = "";
+
+        public PaymentInput(string caption, string fullCaption)
+        {
+            Margin = new Thickness(10, 0, 12, 0);
+            VerticalAlignment = VerticalAlignment.Center;
+            var label = Label(caption, 12, color: Slate);
+            AutomationProperties.SetLabeledBy(amount, label);
+            full = new CheckBox
+            {
+                Content = fullCaption, Foreground = Navy, FontSize = 12,
+                VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 0, 0)
+            };
+            Children.Add(label);
+            Children.Add(amount);
+            Children.Add(full);
+
+            amount.TextChanged += (_, _) => { if (full.IsChecked != true) Changed?.Invoke(); };
+            full.Checked += (_, _) =>
+            {
+                manualAmount = amount.Text;
+                amount.IsReadOnly = true;
+                SetTotal(total);
+                Changed?.Invoke();
+            };
+            full.Unchecked += (_, _) =>
+            {
+                amount.IsReadOnly = false;
+                amount.Text = manualAmount;
+                Changed?.Invoke();
+            };
+        }
+
+        public event Action? Changed;
+
+        public long? Amount
+        {
+            get
+            {
+                if (total is not long maximum) return null;
+                if (full.IsChecked == true) return maximum;
+                if (string.IsNullOrWhiteSpace(amount.Text)) return 0;
+                return TryAmount(amount.Text, maximum, out var value, minimum: 0) ? value : null;
+            }
+        }
+
+        public long? Balance => total - Amount;
+
+        public void SetTotal(long? value)
+        {
+            total = value;
+            if (full.IsChecked == true) amount.Text = value is long maximum ? FormatAmount(maximum) : "";
+        }
+
+        public void FocusAmount() => amount.Focus();
+    }
+
+    private (Border Panel, DataGrid Grid) CreateItemEditor(Window owner, ObservableCollection<DraftLine> lines, string amountTitle, Action updateAmounts)
+    {
+        var productColumn = Editable("상품명", nameof(DraftLine.Product), 3);
+        var quantityColumn = Editable("수량", nameof(DraftLine.Quantity), 1);
+        var priceColumn = Editable("단가 (원)", nameof(DraftLine.Price), 2);
+        priceColumn.EditingElementStyle = AmountCellStyle;
+        var list = Table(lines, productColumn, quantityColumn, priceColumn, Column(amountTitle, nameof(DraftLine.Supply), "N0"));
+        list.IsReadOnly = false;
+
+        string[] ProductNames() => products.Keys.Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
+        var toolbar = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var catalog = new ComboBox { Width = 160, ItemsSource = ProductNames() };
+        AddField(toolbar, "등록 상품", catalog);
+        void AddProduct(bool registerNew)
+        {
+            if (!list.CommitEdit(DataGridEditingUnit.Cell, true) || !list.CommitEdit(DataGridEditingUnit.Row, true)) return;
+            var itemName = catalog.SelectedItem as string;
+            if (registerNew)
+            {
+                itemName = EditProduct(owner, null);
+                if (itemName is null) return;
+                catalog.ItemsSource = ProductNames();
+                catalog.SelectedItem = itemName;
+            }
+            var line = lines.FirstOrDefault(row => row.Empty);
+            if (line is null)
+            {
+                line = new DraftLine();
+                lines.Add(line);
+            }
+            var editColumn = productColumn;
+            if (itemName is not null && products.TryGetValue(itemName, out var price))
+            {
+                line.Product = itemName;
+                line.Quantity = "1";
+                line.Price = FormatAmount(price);
+                editColumn = quantityColumn;
+            }
+            list.SelectedItem = line;
+            list.ScrollIntoView(line, editColumn);
+            list.CurrentCell = new DataGridCellInfo(line, editColumn);
+            list.Focus();
+            list.BeginEdit();
+        }
+        toolbar.Children.Add(ActionButton("+ 상품 추가", Blue, () => AddProduct(registerNew: false)));
+        var register = ActionButton("+ 신규 상품 등록", Green, () => AddProduct(registerNew: true));
+        register.Margin = new Thickness(8, 0, 0, 0);
+        toolbar.Children.Add(register);
+
+        var remove = ActionButton("선택 삭제", Red, () =>
+        {
+            if (list.SelectedItem is not DraftLine row) return;
+            list.CancelEdit(DataGridEditingUnit.Cell);
+            list.CancelEdit(DataGridEditingUnit.Row);
+            lines.Remove(row);
+        });
+        remove.Margin = new Thickness(8, 0, 0, 0);
+        remove.IsEnabled = false;
+        list.SelectionChanged += (_, _) => remove.IsEnabled = list.SelectedItem is DraftLine;
+        toolbar.Children.Add(remove);
+
+        void LineChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(DraftLine.Supply)) updateAmounts();
+        }
+        foreach (var line in lines) line.PropertyChanged += LineChanged;
+        lines.CollectionChanged += (_, e) =>
+        {
+            if (e.OldItems is not null) foreach (DraftLine row in e.OldItems) row.PropertyChanged -= LineChanged;
+            if (e.NewItems is not null) foreach (DraftLine row in e.NewItems) row.PropertyChanged += LineChanged;
+            updateAmounts();
+        };
+        updateAmounts();
+
+        var editor = new DockPanel();
+        DockPanel.SetDock(toolbar, Dock.Top);
+        editor.Children.Add(toolbar);
+        editor.Children.Add(list);
+        return (Card("상품 목록", editor), list);
+    }
+
     private static DataGrid SaleGrid(System.Collections.IEnumerable entries) => Table(entries,
         Column("일자", "Date", "yyyy-MM-dd"), Column("전표번호", "Number"), Column("거래처", "Customer", weight: 1.5),
         Column("담당자", "Manager"), Column("매출액", "Total", "N0"), Column("미수금", "Balance", "N0"));
 
-    private static DataGrid ItemGrid() => Table(null, Column("상품명", "Product", weight: 2),
-        Column("수량", "Quantity", "N0"), Column("단가", "Price", "N0"), Column("공급가액", "Supply", "N0"));
+    private static DataGrid ItemGrid(string amountTitle = "공급가액") => Table(null, Column("상품명", nameof(Item.Product), weight: 2),
+        Column("수량", nameof(Item.Quantity), "N0"), Column("단가", nameof(Item.Price), "N0"), Column(amountTitle, nameof(Item.Supply), "N0"));
 
     private static DataGrid Table(System.Collections.IEnumerable? source, params DataGridColumn[] columns)
     {
@@ -431,6 +545,58 @@ internal sealed partial class MainWindow : Window
         Header = title, Binding = new Binding(path) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged },
         Width = new DataGridLength(weight, DataGridLengthUnitType.Star)
     };
+
+    private static Style CreateAmountInputStyle(Style? basedOn = null)
+    {
+        var style = new Style(typeof(TextBox), basedOn);
+        style.Setters.Add(new EventSetter(TextBox.TextChangedEvent, new TextChangedEventHandler(FormatAmountInput)));
+        style.Setters.Add(new EventSetter(PreviewKeyDownEvent, new KeyEventHandler(SkipAmountSeparator)));
+        return style;
+    }
+
+    private static string FormatAmount(long value) => value.ToString("N0", CultureInfo.InvariantCulture);
+
+    private static void FormatAmountInput(object sender, TextChangedEventArgs e)
+    {
+        var input = (TextBox)sender;
+        var text = input.Text;
+        if (!TryParseAmount(text, out var value)) return;
+        var formatted = FormatAmount(value);
+        if (text == formatted) return;
+
+        int MappedPosition(int index)
+        {
+            var digitsToRight = text.Skip(index).Count(char.IsAsciiDigit);
+            var position = formatted.Length;
+            while (position > 0 && digitsToRight > 0)
+            {
+                if (char.IsAsciiDigit(formatted[--position])) digitsToRight--;
+            }
+            return position;
+        }
+
+        var start = MappedPosition(input.SelectionStart);
+        var end = MappedPosition(input.SelectionStart + input.SelectionLength);
+        input.BeginChange();
+        try
+        {
+            input.SelectAll();
+            input.SelectedText = formatted;
+            input.Select(start, end - start);
+        }
+        finally { input.EndChange(); }
+    }
+
+    private static void SkipAmountSeparator(object sender, KeyEventArgs e)
+    {
+        var input = (TextBox)sender;
+        if (input.IsReadOnly || input.SelectionLength != 0 || Keyboard.Modifiers != ModifierKeys.None) return;
+        var caret = input.CaretIndex;
+        if (e.Key == Key.Back && caret > 0 && input.Text[caret - 1] == ',')
+            input.CaretIndex = caret - 1;
+        else if (e.Key == Key.Delete && caret < input.Text.Length && input.Text[caret] == ',')
+            input.CaretIndex = caret + 1;
+    }
 
     private static Border Card(string title, UIElement content)
     {
@@ -601,6 +767,7 @@ internal sealed partial class MainWindow : Window
 
     private sealed record Purchase(DateTime Date, string Supplier, long Total, long Paid, string Number = "")
     {
+        public Item[] Items { get; init; } = [];
         public long Balance => Total - Paid;
     }
     private sealed record Account(string Customer, long Balance, long Overdue);
@@ -621,16 +788,17 @@ internal sealed partial class MainWindow : Window
         public bool IsOverdue => Balance > 0 && Due < Today;
     }
 
-    private sealed class DraftLine : System.ComponentModel.INotifyPropertyChanged
+    private sealed class DraftLine : INotifyPropertyChanged
     {
-        private string quantity = "", price = "";
-        public string Product { get; set; } = "";
+        private string product = "", quantity = "", price = "";
+        public string Product { get => product; set { product = value; Changed(nameof(Product)); } }
         public string Quantity { get => quantity; set { quantity = value; Changed(nameof(Quantity)); } }
         public string Price { get => price; set { price = value; Changed(nameof(Price)); } }
-        public long Supply => int.TryParse(Quantity, out var units) && units is > 0 and <= 1_000_000 &&
-            int.TryParse(Price, out var unitPrice) && unitPrice > 0 ? (long)units * unitPrice : 0;
+        private int UnitPrice => TryAmount(Price, int.MaxValue, out var value) ? (int)value : 0;
+        public long Supply => int.TryParse(Quantity, out var units) && units is > 0 and <= 1_000_000 ? (long)units * UnitPrice : 0;
         public bool Empty => string.IsNullOrWhiteSpace(Product) && string.IsNullOrWhiteSpace(Quantity) && string.IsNullOrWhiteSpace(Price);
-        public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+        public Item ToItem() => new(Product.Trim(), int.Parse(Quantity), UnitPrice);
+        public event PropertyChangedEventHandler? PropertyChanged;
         private void Changed(string field)
         {
             PropertyChanged?.Invoke(this, new(field));

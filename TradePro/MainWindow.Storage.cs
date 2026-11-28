@@ -77,55 +77,110 @@ internal sealed partial class MainWindow
     }
 
     private Grid BackupPage() => ActionPage("거래 데이터 백업 및 복원",
-        "전표·입출금·거래처·상품을 JSON 파일에 저장하거나 기존 백업을 불러옵니다.",
+        "전표·입출금·거래처·상품을 JSON으로 백업합니다. 복원하면 현재 데이터는 자동으로 백업되고 선택한 파일의 내용으로 교체됩니다.",
         ActionButton("백업 저장", Blue, SaveBackup), ActionButton("백업 복원", Green, RestoreBackup));
 
-    private void SaveBackup()
+    private bool CanUseBackup()
     {
+        if (databaseBusy) return false;
+        if (database is not null || databaseProfile is null) return true;
+        MessageBox.Show(this, "환경설정에서 PostgreSQL에 연결한 뒤 백업 및 복원을 실행하세요.", "백업 및 복원",
+            MessageBoxButton.OK, MessageBoxImage.Information);
+        return false;
+    }
+
+    private async void SaveBackup()
+    {
+        if (!CanUseBackup()) return;
         var dialog = new SaveFileDialog
         {
             Title = "TradePro 백업 저장", Filter = "TradePro JSON 백업 (*.json)|*.json", DefaultExt = ".json",
             FileName = $"TradePro-{DateTime.Now:yyyyMMdd-HHmmss}.json", OverwritePrompt = true
         };
         if (dialog.ShowDialog(this) != true) return;
+        var store = database;
+        databaseBusy = true;
         try
         {
-            WriteJson(dialog.FileName, CaptureBackup());
-            status.Text = "백업 저장 완료";
+            var local = store is null ? CaptureBackup() : null;
+            status.Text = "백업 저장 중";
+            await Task.Run(() => WriteJson(dialog.FileName, local ?? store!.Read()));
+            if (!databaseClosed) status.Text = "백업 저장 완료";
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException || IsDatabaseError(error))
         {
-            MessageBox.Show(this, "백업 파일을 저장할 수 없습니다.", "백업 및 복원", MessageBoxButton.OK, MessageBoxImage.Error);
+            if (databaseClosed) return;
+            var message = IsDatabaseError(error) ? DescribeDatabaseError(error) : "백업 파일을 저장할 수 없습니다.";
+            status.Text = message;
+            MessageBox.Show(this, message, "백업 및 복원", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+        finally { databaseBusy = false; }
     }
 
-    private void RestoreBackup()
+    private async void RestoreBackup()
     {
-        if (database is not null || databaseProfile is not null)
-        {
-            MessageBox.Show(this, "JSON 복원은 예시 모드에서 사용할 수 있습니다. PostgreSQL 데이터 복원은 서버의 백업을 사용하세요.",
-                "백업 복원", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
+        if (!CanUseBackup()) return;
         var dialog = new OpenFileDialog
         {
             Title = "TradePro 백업 선택", Filter = "TradePro JSON 백업 (*.json)|*.json", CheckFileExists = true
         };
         if (dialog.ShowDialog(this) != true) return;
+        var store = database;
+        var target = databaseProfile is null ? "예시 모드" : $"{databaseProfile.Host}:{databaseProfile.Port}/{databaseProfile.Database}";
+        var recoveryFolder = Path.Combine(Path.GetDirectoryName(PreferencesFile)!, "Recovery");
+        var recoveryPath = Path.Combine(recoveryFolder, $"TradePro-복원전-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.json");
+        var restoring = false;
+        databaseBusy = true;
         try
         {
-            var snapshot = ReadBackup(dialog.FileName);
-            if (MessageBox.Show(this, "현재 작업 데이터를 선택한 백업 내용으로 교체할까요?", "백업 복원",
+            var snapshot = await Task.Run(() => ReadBackup(dialog.FileName));
+            if (databaseClosed) return;
+            var prompt = $"복원 대상  {target}\n백업 파일  {Path.GetFileName(dialog.FileName)}\n" +
+                $"매출 {snapshot.Sales.Length:N0}건 · 매입 {snapshot.Purchases.Length:N0}건 · 입출금 {snapshot.Cash.Length:N0}건\n\n" +
+                "기존 데이터를 자동 백업한 후 선택한 파일의 내용으로 교체할까요?";
+            if (MessageBox.Show(this, prompt, "백업 복원",
                     MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
-            ApplyBackup(snapshot);
+            restoring = true;
+            status.Text = "백업 복원 중";
+            var current = store is null ? CaptureBackup() : null;
+            var restored = await Task.Run(() =>
+            {
+                void SaveCurrent(Backup original)
+                {
+                    Directory.CreateDirectory(recoveryFolder);
+                    WriteJson(recoveryPath, original);
+                }
+                if (store is not null) return store.Restore(snapshot, SaveCurrent);
+                SaveCurrent(current!);
+                return snapshot;
+            });
+            if (databaseClosed) return;
+            ApplyBackup(restored);
+            reloadRequired = false;
+            databaseBusy = false;
             ShowPage("대시보드", "백업 복원 완료");
+            MessageBox.Show(this, $"복원했습니다. 복원 전 데이터는 다음 파일에 보관했습니다.\n\n{recoveryPath}",
+                "백업 복원", MessageBoxButton.OK, MessageBoxImage.Information);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or OverflowException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException || IsDatabaseError(error))
         {
-            MessageBox.Show(this, "TradePro 백업을 읽을 수 없거나 파일 내용이 올바르지 않습니다.", "백업 및 복원",
+            if (databaseClosed) return;
+            var message = "TradePro 백업을 읽을 수 없거나 파일 내용이 올바르지 않습니다.";
+            if (restoring)
+            {
+                message = IsDatabaseError(error) ? DescribeDatabaseError(error) : "복원 전 자동 백업을 저장할 수 없습니다.";
+                if (store is not null && error is Npgsql.NpgsqlException and not Npgsql.PostgresException or TimeoutException)
+                {
+                    reloadRequired = true;
+                    message += " 환경설정에서 DB 데이터를 새로고침하세요.";
+                }
+                status.Text = message;
+            }
+            MessageBox.Show(this, message, "백업 및 복원",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
+        finally { databaseBusy = false; }
     }
 
     private Backup CaptureBackup() => new(1, sales.Select(sale => new SaleBackup(sale.Number, sale.Date, sale.Customer,
@@ -174,6 +229,8 @@ internal sealed partial class MainWindow
         {
             if (row is null || string.IsNullOrWhiteSpace(row.Number) || string.IsNullOrWhiteSpace(row.Supplier) ||
                 row.Date == default || row.Total < 0 || row.Paid < 0 || row.Paid > row.Total ||
+                row.Items is null || row.Items.Any(item => item is null || string.IsNullOrWhiteSpace(item.Product) || item.Quantity <= 0 || item.Price <= 0) ||
+                (row.Items.Length > 0 && row.Items.Sum(item => item.Supply) != row.Total) ||
                 !invoices.TryAdd((false, row.Number), (row.Supplier, row.Paid)))
                 throw new InvalidDataException();
             purchaseTotal = checked(purchaseTotal + row.Total);
