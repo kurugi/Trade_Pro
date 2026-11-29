@@ -2,13 +2,23 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <ApplicationIcon>Assets\TradePro.ico</ApplicationIcon>
     <TargetFramework>net10.0-windows</TargetFramework>
     <Nullable>enable</Nullable>
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(BundlePostgres)' == 'true'">
+    <DefineConstants>$(DefineConstants);TRADEPRO_BUNDLE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(BundlePostgres)' != 'true'">
+    <Compile Remove="BundledPostgres.cs" />
+  </ItemGroup>
+
   <ItemGroup>
+    <Resource Include="Assets\TradePro.ico" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
   </ItemGroup>
 

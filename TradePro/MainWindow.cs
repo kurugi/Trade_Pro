@@ -22,10 +22,21 @@ internal sealed partial class MainWindow : Window
     private readonly List<Sale> sales;
     private readonly List<Purchase> purchases;
 
+#if TRADEPRO_BUNDLE
+    internal MainWindow(BundledPostgres bundledDatabase)
+#else
     public MainWindow()
+#endif
     {
         InitializeComponent();
+#if TRADEPRO_BUNDLE
+        this.bundledDatabase = bundledDatabase;
+        databaseProfile = new DatabaseProfile("127.0.0.1", bundledDatabase.Port,
+            BundledPostgres.DatabaseName, BundledPostgres.Username);
+        (sales, purchases) = ([], []);
+#else
         (sales, purchases) = SampleData(Today);
+#endif
         if (DesignerProperties.GetIsInDesignMode(this)) return;
 
         WindowStartupLocation = WindowStartupLocation.Manual;
@@ -97,6 +108,7 @@ internal sealed partial class MainWindow : Window
 
         body.Children.Clear();
         var isDashboard = name == "대시보드";
+        dashboardVoucherLegend.Visibility = isDashboard ? Visibility.Visible : Visibility.Collapsed;
         dashboard.Visibility = isDashboard ? Visibility.Visible : Visibility.Collapsed;
         body.Visibility = isDashboard ? Visibility.Collapsed : Visibility.Visible;
         if (isDashboard)
@@ -150,7 +162,7 @@ internal sealed partial class MainWindow : Window
         list.SelectionChanged += (_, _) =>
         {
             var sale = list.SelectedItem as Sale;
-            detailTitle.Text = sale is null ? "상품 상세" : $"상품 상세 · {sale.Number} · {sale.Customer}";
+            detailTitle.Text = sale is null ? "상품 상세" : $"상품 상세 · {sale.DisplayNumber} · {sale.Customer}";
             details.ItemsSource = sale?.Items;
         };
 
@@ -193,7 +205,7 @@ internal sealed partial class MainWindow : Window
         var right = new Grid();
         Rows(right, 38, -1, 12, 92, 54);
         var title = Label("미결제 전표", 16, true);
-        var invoices = Table(null, Column("전표번호", "Number"), Column("매출일", "Date", "yyyy-MM-dd"),
+        var invoices = Table(null, Column("전표번호", nameof(Sale.ReceivableNumber)), Column("매출일", "Date", "yyyy-MM-dd"),
             Column("결제기한", "Due", "yyyy-MM-dd"), Column("합계", "Total", "N0"), Column("미수금", "Balance", "N0"));
         var summary = new Grid { Background = BackgroundBrush };
         Columns(summary, -1, -1, -1);
@@ -212,16 +224,18 @@ internal sealed partial class MainWindow : Window
                 amount.Focus();
                 return;
             }
-            var entry = new CashEntry(Today, invoice.Customer, invoice.Number, value, true);
-            long? cashId = null;
-            if (SaveToDatabase(store => cashId = store.RecordCash(entry, invoice.Paid)) is { } issue)
+            var registeredAt = DateTime.Now;
+            var entry = new CashEntry(registeredAt.Date, invoice.Customer, invoice.Number, value, true);
+            CashEntry? saved = null;
+            if (SaveToDatabase(store => saved = store.RecordCash(entry, invoice.Paid, registeredAt)) is { } issue)
             {
                 status.Text = issue;
                 return;
             }
             invoice.Paid += value;
-            cashEntries.Add(entry with { Id = cashId });
-            ShowPage("미수금 관리", $"{invoice.Number} · {Won(value)} 입금 등록", invoice.Customer);
+            saved ??= NumberLocalCash(entry, registeredAt);
+            cashEntries.Add(saved);
+            ShowPage("미수금 관리", $"{saved.DisplayNumber} · {Won(value)} 입금 등록", invoice.Customer);
         });
         payments.Children.Add(pay);
 
@@ -314,7 +328,7 @@ internal sealed partial class MainWindow : Window
         cancel.IsCancel = true;
         buttons.Children.Add(cancel);
         Sale? result = null;
-        long? receiptId = null;
+        CashEntry? recordedReceipt = null;
         var save = ActionButton("저장", Blue, () =>
         {
             if (!list.CommitEdit(DataGridEditingUnit.Cell, true) || !list.CommitEdit(DataGridEditingUnit.Row, true)) return;
@@ -341,14 +355,18 @@ internal sealed partial class MainWindow : Window
                 return;
             }
             sale.Paid = paid;
-            string? number = null;
-            if (SaveToDatabase(store => (number, receiptId) = store.InsertSale(sale, Today)) is { } issue)
+            var registeredAt = DateTime.Now;
+            if (SaveToDatabase(store => (result, recordedReceipt) = store.InsertSale(sale, registeredAt)) is { } issue)
             {
                 message.Text = issue;
                 return;
             }
-            result = number is null || number == sale.Number ? sale :
-                new Sale(number, sale.Date, sale.Customer, sale.Manager, sale.Memo, sale.Items, sale.Paid);
+            result ??= new Sale(sale.Number, sale.Date, sale.Customer, sale.Manager, sale.Memo, sale.Items, sale.Paid)
+            {
+                VoucherNumber = NextVoucherNumber(VoucherStem("S", registeredAt), sales.Select(row => row.DisplayNumber))
+            };
+            if (paid > 0)
+                recordedReceipt ??= NumberLocalCash(new CashEntry(registeredAt.Date, name, result.Number, paid, true), registeredAt);
             dialog.DialogResult = true;
         });
         save.Margin = new Thickness(8, 0, 0, 0);
@@ -363,11 +381,11 @@ internal sealed partial class MainWindow : Window
         if (dialog.ShowDialog() == true && result is not null)
         {
             sales.Add(result);
-            if (result.Paid > 0)
-                cashEntries.Add(new CashEntry(Today, result.Customer, result.Number, result.Paid, true) { Id = receiptId });
+            if (recordedReceipt is not null)
+                cashEntries.Add(recordedReceipt);
             foreach (var item in result.Items)
                 products.TryAdd(item.Product, item.Price);
-            ShowPage("매출 관리", $"{result.Number} 저장 완료", result.Number);
+            ShowPage("매출 관리", $"{result.DisplayNumber} 저장 완료", result.Number);
         }
     }
 
@@ -515,7 +533,7 @@ internal sealed partial class MainWindow : Window
     }
 
     private static DataGrid SaleGrid(System.Collections.IEnumerable entries) => Table(entries,
-        Column("일자", "Date", "yyyy-MM-dd"), Column("전표번호", "Number"), Column("거래처", "Customer", weight: 1.5),
+        Column("일자", "Date", "yyyy-MM-dd"), Column("전표번호", nameof(Sale.DisplayNumber)), Column("거래처", "Customer", weight: 1.5),
         Column("담당자", "Manager"), Column("매출액", "Total", "N0"), Column("미수금", "Balance", "N0"));
 
     private static DataGrid ItemGrid(string amountTitle = "공급가액") => Table(null, Column("상품명", nameof(Item.Product), weight: 2),
@@ -767,6 +785,12 @@ internal sealed partial class MainWindow : Window
 
     private sealed record Purchase(DateTime Date, string Supplier, long Total, long Paid, string Number = "")
     {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? VoucherNumber { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string DisplayNumber => VoucherNumber ?? FormatInvoiceNumber(Number, "P", "P");
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string PayableNumber => FormatInvoiceNumber(DisplayNumber, "P", "PY");
         public Item[] Items { get; init; } = [];
         public long Balance => Total - Paid;
     }
@@ -775,6 +799,9 @@ internal sealed partial class MainWindow : Window
     private sealed class Sale(string number, DateTime date, string customer, string manager, string memo, Item[] items, long paid, long? storedTotal = null)
     {
         public string Number { get; } = number;
+        public string? VoucherNumber { get; init; }
+        public string DisplayNumber => VoucherNumber ?? FormatInvoiceNumber(Number, "S", "S");
+        public string ReceivableNumber => FormatInvoiceNumber(DisplayNumber, "S", "RV");
         public DateTime Date { get; } = date;
         public DateTime Due => Date.AddDays(30);
         public string Customer { get; } = customer;

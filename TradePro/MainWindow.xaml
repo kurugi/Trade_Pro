@@ -9,6 +9,7 @@
         mc:Ignorable="d"
         d:DesignWidth="1536" d:DesignHeight="864"
         Title="Trade Pro  |  매입·매출·미수금 통합관리"
+        Icon="Assets/TradePro.ico"
         WindowStyle="None" FontFamily="Malgun Gothic" FontSize="14"
         Foreground="#303e53" Background="#eff4f9" UseLayoutRounding="True">
     <shell:WindowChrome.WindowChrome>
@@ -179,9 +180,11 @@
                 <Button Style="{StaticResource CaptionButton}" Content="&#xE8BB;" Click="CloseWindow"
                         ToolTip="닫기" AutomationProperties.Name="닫기" />
             </StackPanel>
+            <Image DockPanel.Dock="Left" Width="24" Height="24" Margin="18,0,9,0" VerticalAlignment="Center"
+                   Source="{Binding Icon, RelativeSource={RelativeSource AncestorType={x:Type Window}}}" />
             <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
                        d:Text="Trade Pro  |  매입·매출·미수금 통합관리"
-                       Margin="21,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                        FontSize="19" FontWeight="SemiBold" Foreground="White" />
         </DockPanel>
 
@@ -219,12 +222,47 @@
                 <RowDefinition Height="58" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-            <DockPanel Background="White">
-                <TextBlock x:Name="headerDate" DockPanel.Dock="Right" d:Text="2026년 11월 28일"
-                           VerticalAlignment="Center" Margin="12,0,25,0" Foreground="#60738f" />
+            <Grid Background="White">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <TextBlock x:Name="heading" d:Text="대시보드" VerticalAlignment="Center"
                            Margin="25,0,0,0" FontSize="26" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-            </DockPanel>
+                <WrapPanel x:Name="dashboardVoucherLegend" Grid.Column="1" VerticalAlignment="Center"
+                           Margin="132,0,0,0" Visibility="Collapsed" TextElement.FontSize="12">
+                    <WrapPanel.Resources>
+                        <Style x:Key="VoucherCodeBadge" TargetType="Border">
+                            <Setter Property="Padding" Value="8,3" />
+                            <Setter Property="Margin" Value="0,2,6,2" />
+                            <Setter Property="CornerRadius" Value="4" />
+                            <Setter Property="TextElement.FontWeight" Value="SemiBold" />
+                        </Style>
+                    </WrapPanel.Resources>
+                    <TextBlock Text="전표 구분" Margin="0,0,10,0" VerticalAlignment="Center" Foreground="#60738f" />
+                    <Border Style="{StaticResource VoucherCodeBadge}" Background="#eff6ff" TextElement.Foreground="#1d4ed8">
+                        <TextBlock Text="매입: P" />
+                    </Border>
+                    <Border Style="{StaticResource VoucherCodeBadge}" Background="#f5f3ff" TextElement.Foreground="#6d28d9">
+                        <TextBlock Text="매출: S" />
+                    </Border>
+                    <Border Style="{StaticResource VoucherCodeBadge}" Background="#ecfdf5" TextElement.Foreground="#047857">
+                        <TextBlock Text="입금: I" />
+                    </Border>
+                    <Border Style="{StaticResource VoucherCodeBadge}" Background="#fef2f2" TextElement.Foreground="#b91c1c">
+                        <TextBlock Text="출금: O" />
+                    </Border>
+                    <Border Style="{StaticResource VoucherCodeBadge}" Background="#fffbeb" TextElement.Foreground="#92400e">
+                        <TextBlock Text="미수금: RV" />
+                    </Border>
+                    <Border Style="{StaticResource VoucherCodeBadge}" Background="#ecfeff" TextElement.Foreground="#155e75">
+                        <TextBlock Text="미지급금: PY" />
+                    </Border>
+                </WrapPanel>
+                <TextBlock x:Name="headerDate" Grid.Column="2" d:Text="2026년 11월 28일"
+                           VerticalAlignment="Center" Margin="12,0,25,0" Foreground="#60738f" />
+            </Grid>
             <Grid Grid.Row="1" Margin="25,11,25,17">
                 <Grid x:Name="body" Visibility="Collapsed" />
                 <Grid x:Name="dashboard">

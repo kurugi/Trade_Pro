@@ -29,6 +29,13 @@ internal sealed partial class MainWindow
                 unit_price_won integer NOT NULL CHECK (unit_price_won > 0),
                 PRIMARY KEY (purchase_id, line_no)
             );
+            CREATE TABLE IF NOT EXISTS tradepro.app_voucher_numbers (
+                number text PRIMARY KEY,
+                sale_id bigint UNIQUE REFERENCES tradepro.sales(id) ON DELETE CASCADE,
+                purchase_id bigint UNIQUE REFERENCES tradepro.purchases(id) ON DELETE CASCADE,
+                cash_id bigint UNIQUE REFERENCES tradepro.app_cash_entries(id) ON DELETE CASCADE,
+                CHECK (num_nonnulls(sale_id, purchase_id, cash_id) = 1)
+            );
             """;
 
         public static (PostgresStore Store, Backup Snapshot) Open(DatabaseProfile profile, string password)
@@ -62,6 +69,7 @@ internal sealed partial class MainWindow
                        AND to_regclass('tradepro.app_products') IS NOT NULL
                        AND to_regclass('tradepro.app_cash_entries') IS NOT NULL
                        AND to_regclass('tradepro.app_purchase_items') IS NOT NULL
+                       AND to_regclass('tradepro.app_voucher_numbers') IS NOT NULL
                     """))
                 {
                     if (tables.ExecuteScalar() is not true) Run(transaction, Setup);
@@ -108,15 +116,19 @@ internal sealed partial class MainWindow
 
             var sales = new List<SaleBackup>();
             Query(transaction, """
-                SELECT id, number, sale_date, customer, manager, memo, paid_won, total_won
-                FROM tradepro.sale_balances ORDER BY sale_date, id
+                SELECT s.id, s.number, s.sale_date, s.customer, s.manager, s.memo, s.paid_won, s.total_won, v.number
+                FROM tradepro.sale_balances s LEFT JOIN tradepro.app_voucher_numbers v ON v.sale_id = s.id
+                ORDER BY s.sale_date, s.id
                 """, row =>
             {
                 var items = saleItems.TryGetValue(row.GetInt64(0), out var found) ? found.ToArray() : [];
                 var paid = row.GetInt64(6);
                 var total = row.GetInt64(7);
                 if (paid < 0 || paid > total) throw new InvalidDataException("총액보다 입금액이 큰 매출전표가 있습니다.");
-                sales.Add(new SaleBackup(row.GetString(1), Date(row, 2), row.GetString(3), row.GetString(4), row.GetString(5), items, paid, total));
+                sales.Add(new SaleBackup(row.GetString(1), Date(row, 2), row.GetString(3), row.GetString(4), row.GetString(5), items, paid, total)
+                {
+                    VoucherNumber = row.IsDBNull(8) ? null : row.GetString(8)
+                });
             });
 
             var purchaseItems = new Dictionary<long, List<Item>>();
@@ -127,14 +139,16 @@ internal sealed partial class MainWindow
 
             var purchases = new List<Purchase>();
             Query(transaction, """
-                SELECT id::bigint, purchase_date, supplier, total_won, paid_won
-                FROM tradepro.purchases ORDER BY purchase_date, id
+                SELECT p.id::bigint, p.purchase_date, p.supplier, p.total_won, p.paid_won, v.number
+                FROM tradepro.purchases p LEFT JOIN tradepro.app_voucher_numbers v ON v.purchase_id = p.id
+                ORDER BY p.purchase_date, p.id
                 """, row =>
             {
                 var id = row.GetInt64(0);
                 purchases.Add(new Purchase(Date(row, 1), row.GetString(2), row.GetInt64(3), row.GetInt64(4), id.ToString(CultureInfo.InvariantCulture))
                 {
-                    Items = purchaseItems.GetValueOrDefault(id)?.ToArray() ?? []
+                    Items = purchaseItems.GetValueOrDefault(id)?.ToArray() ?? [],
+                    VoucherNumber = row.IsDBNull(5) ? null : row.GetString(5)
                 });
             });
 
@@ -146,9 +160,14 @@ internal sealed partial class MainWindow
 
             var cash = new List<CashEntry>();
             Query(transaction, """
-                SELECT entry_date, customer, invoice_number, amount, is_receipt, id
-                FROM tradepro.app_cash_entries ORDER BY id
-                """, row => cash.Add(new CashEntry(Date(row, 0), row.GetString(1), row.GetString(2), row.GetInt64(3), row.GetBoolean(4)) { Id = row.GetInt64(5) }));
+                SELECT c.entry_date, c.customer, c.invoice_number, c.amount, c.is_receipt, c.id, v.number
+                FROM tradepro.app_cash_entries c LEFT JOIN tradepro.app_voucher_numbers v ON v.cash_id = c.id
+                ORDER BY c.id
+                """, row => cash.Add(new CashEntry(Date(row, 0), row.GetString(1), row.GetString(2), row.GetInt64(3), row.GetBoolean(4))
+                {
+                    Id = row.GetInt64(5),
+                    VoucherNumber = row.IsDBNull(6) ? null : row.GetString(6)
+                }));
             var invoicePayments = sales.Select(row => new CashEntry(null, row.Customer, row.Number, row.Paid, true))
                 .Concat(purchases.Select(row => new CashEntry(null, row.Supplier, row.Number, row.Paid, false)))
                 .ToDictionary(entry => (entry.IsReceipt, entry.Number));
@@ -181,9 +200,10 @@ internal sealed partial class MainWindow
 
             using var connection = source.OpenConnection();
             using var transaction = connection.BeginTransaction();
+            LockVoucherNumbers(transaction);
             const string tables = """
                 tradepro.sales, tradepro.sale_items, tradepro.purchases, tradepro.app_purchase_items,
-                tradepro.app_cash_entries, tradepro.app_partners, tradepro.app_products
+                tradepro.app_cash_entries, tradepro.app_partners, tradepro.app_products, tradepro.app_voucher_numbers
                 """;
             Run(transaction, "LOCK TABLE " + tables + " IN ACCESS EXCLUSIVE MODE");
             saveCurrent(ReadSnapshot(transaction));
@@ -196,6 +216,7 @@ internal sealed partial class MainWindow
                     VALUES ($1, $2, $3, $4, $5) RETURNING id
                     """, row.Number, DateOnly.FromDateTime(row.Date), row.Customer, row.Manager, row.Memo);
                 var id = (long)insert.ExecuteScalar()!;
+                StoreVoucherNumber(transaction, id, row.VoucherNumber);
                 WriteSaleItems(transaction, id, row.Items);
                 var sale = new Sale(row.Number, row.Date, row.Customer, row.Manager, row.Memo, row.Items, row.Paid, row.Total);
                 CheckSaleTotal(transaction, id, sale.Total);
@@ -209,6 +230,7 @@ internal sealed partial class MainWindow
                     INSERT INTO tradepro.purchases(id, purchase_date, supplier, total_won, paid_won)
                     OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5)
                     """, id, DateOnly.FromDateTime(row.Date), row.Supplier, row.Total, row.Paid);
+                StoreVoucherNumber(transaction, id, row.VoucherNumber);
                 WritePurchaseItems(transaction, id, row.Items);
             }
             foreach (var row in snapshot.Partners)
@@ -259,10 +281,11 @@ internal sealed partial class MainWindow
                 Run(transaction, $"ALTER SEQUENCE {name} RESTART WITH {value.ToString(CultureInfo.InvariantCulture)}");
         }
 
-        public (string Number, long? CashId) InsertSale(Sale sale, DateTime receiptDate)
+        public (Sale Sale, CashEntry? Receipt) InsertSale(Sale sale, DateTime registeredAt)
         {
             using var connection = source.OpenConnection();
             using var transaction = connection.BeginTransaction();
+            LockVoucherNumbers(transaction);
             string number;
             long id;
             using (var command = Command(transaction, """
@@ -276,24 +299,27 @@ internal sealed partial class MainWindow
                 number = reader.GetString(1);
             }
 
+            var voucher = AllocateVoucherNumber(transaction, "S", registeredAt);
+            StoreVoucherNumber(transaction, id, voucher);
             WriteSaleItems(transaction, id, sale.Items);
             foreach (var item in sale.Items)
                 Run(transaction, "INSERT INTO tradepro.app_products(name, price) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING", item.Product, item.Price);
             CheckSaleTotal(transaction, id, sale.Total);
-            long? cashId = null;
+            CashEntry? receipt = null;
             if (sale.Paid > 0)
             {
                 ReceivePayment(transaction, id, sale.Paid);
-                cashId = InsertCashEntry(transaction, new CashEntry(receiptDate, sale.Customer, number, sale.Paid, true));
+                receipt = RegisterCash(transaction, new CashEntry(registeredAt.Date, sale.Customer, number, sale.Paid, true), registeredAt);
             }
             transaction.Commit();
-            return (number, cashId);
+            return (new Sale(number, sale.Date, sale.Customer, sale.Manager, sale.Memo, sale.Items, sale.Paid) { VoucherNumber = voucher }, receipt);
         }
 
-        public (string Number, long? CashId) InsertPurchase(Purchase purchase, DateTime paymentDate)
+        public (Purchase Purchase, CashEntry? Payment) InsertPurchase(Purchase purchase, DateTime registeredAt)
         {
             using var connection = source.OpenConnection();
             using var transaction = connection.BeginTransaction();
+            LockVoucherNumbers(transaction);
             using var command = Command(transaction, """
                 INSERT INTO tradepro.purchases(purchase_date, supplier, total_won)
                 VALUES ($1, $2, $3) RETURNING id::bigint
@@ -303,14 +329,16 @@ internal sealed partial class MainWindow
 
             WritePurchaseItems(transaction, id, purchase.Items);
             var number = id.ToString(CultureInfo.InvariantCulture);
-            long? cashId = null;
+            var voucher = AllocateVoucherNumber(transaction, "P", registeredAt);
+            StoreVoucherNumber(transaction, id, voucher);
+            CashEntry? payment = null;
             if (purchase.Paid > 0)
             {
                 PayPurchase(transaction, id, purchase.Supplier, purchase.Paid, previous: 0);
-                cashId = InsertCashEntry(transaction, new CashEntry(paymentDate, purchase.Supplier, number, purchase.Paid, false));
+                payment = RegisterCash(transaction, new CashEntry(registeredAt.Date, purchase.Supplier, number, purchase.Paid, false), registeredAt);
             }
             transaction.Commit();
-            return (number, cashId);
+            return (purchase with { Number = number, VoucherNumber = voucher }, payment);
         }
 
         private static void CheckSaleTotal(NpgsqlTransaction transaction, long id, long expected)
@@ -341,10 +369,11 @@ internal sealed partial class MainWindow
             }
         }
 
-        public long RecordCash(CashEntry entry, long previous)
+        public CashEntry RecordCash(CashEntry entry, long previous, DateTime registeredAt)
         {
             using var connection = source.OpenConnection();
             using var transaction = connection.BeginTransaction();
+            LockVoucherNumbers(transaction);
             if (entry.IsReceipt)
             {
                 using var sale = Command(transaction, """
@@ -359,9 +388,9 @@ internal sealed partial class MainWindow
                 if (!long.TryParse(entry.Number, out var id)) throw new InvalidDataException("매입전표 번호가 올바르지 않습니다.");
                 PayPurchase(transaction, id, entry.Customer, entry.Amount, previous);
             }
-            var cashId = InsertCashEntry(transaction, entry);
+            var saved = RegisterCash(transaction, entry, registeredAt);
             transaction.Commit();
-            return cashId;
+            return saved;
         }
 
         public void UndoCash(CashEntry entry, long previous)
@@ -447,13 +476,46 @@ internal sealed partial class MainWindow
             if (changed != 1) throw new InvalidDataException("매입전표의 지급액 또는 거래처가 변경되었거나 잔액이 부족합니다.");
         }
 
+        private static void LockVoucherNumbers(NpgsqlTransaction transaction) =>
+            Run(transaction, "SELECT pg_advisory_xact_lock(1730953582)");
+
+        private static string AllocateVoucherNumber(NpgsqlTransaction transaction, string prefix, DateTime registeredAt)
+        {
+            var stem = VoucherStem(prefix, registeredAt);
+            var numbers = new List<string>();
+            Query(transaction, "SELECT number FROM tradepro.app_voucher_numbers WHERE number LIKE $1",
+                row => numbers.Add(row.GetString(0)), stem + "%");
+            return NextVoucherNumber(stem, numbers);
+        }
+
+        private static void StoreVoucherNumber(NpgsqlTransaction transaction, long id, string? number)
+        {
+            if (number is null) return;
+            var column = number[0] switch
+            {
+                'S' => "sale_id",
+                'P' => "purchase_id",
+                'I' or 'O' => "cash_id",
+                _ => throw new InvalidDataException("전표 번호의 앞코드가 올바르지 않습니다.")
+            };
+            Run(transaction, $"INSERT INTO tradepro.app_voucher_numbers(number, {column}) VALUES ($1, $2)", number, id);
+        }
+
+        private static CashEntry RegisterCash(NpgsqlTransaction transaction, CashEntry entry, DateTime registeredAt)
+        {
+            var numbered = entry with { VoucherNumber = AllocateVoucherNumber(transaction, entry.IsReceipt ? "I" : "O", registeredAt) };
+            return numbered with { Id = InsertCashEntry(transaction, numbered) };
+        }
+
         private static long InsertCashEntry(NpgsqlTransaction transaction, CashEntry entry)
         {
             using var command = Command(transaction, """
                 INSERT INTO tradepro.app_cash_entries(entry_date, customer, invoice_number, amount, is_receipt)
                 VALUES ($1, $2, $3, $4, $5) RETURNING id
                 """, DateOnly.FromDateTime(entry.Date!.Value), entry.Customer, entry.Number, entry.Amount, entry.IsReceipt);
-            return (long)command.ExecuteScalar()!;
+            var id = (long)command.ExecuteScalar()!;
+            StoreVoucherNumber(transaction, id, entry.VoucherNumber);
+            return id;
         }
 
         public void SavePartner(Partner partner)
@@ -499,9 +561,9 @@ internal sealed partial class MainWindow
             return command.ExecuteNonQuery();
         }
 
-        private static void Query(NpgsqlTransaction transaction, string sql, Action<NpgsqlDataReader> visit)
+        private static void Query(NpgsqlTransaction transaction, string sql, Action<NpgsqlDataReader> visit, params object[] values)
         {
-            using var command = Command(transaction, sql);
+            using var command = Command(transaction, sql, values);
             using var reader = command.ExecuteReader();
             while (reader.Read()) visit(reader);
         }

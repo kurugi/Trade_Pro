@@ -216,13 +216,19 @@ internal sealed partial class MainWindow
                 return $"지급금액은 0원 이상 {Won(total)} 이하의 정수로 입력하세요.";
             }
             name = CustomerNames().FirstOrDefault(customer => customer.Equals(name, StringComparison.CurrentCultureIgnoreCase)) ?? name;
+            var registeredAt = DateTime.Now;
             var purchase = new Purchase(day, name, total, paid, NextInvoiceNumber("P", purchases.Select(row => row.Number))) { Items = items };
-            string? number = null;
-            long? cashId = null;
-            if (SaveToDatabase(store => (number, cashId) = store.InsertPurchase(purchase, Today)) is { } issue) return issue;
-            savedNumber = number ?? purchase.Number;
-            purchases.Add(purchase with { Number = savedNumber });
-            if (paid > 0) cashEntries.Add(new CashEntry(Today, name, savedNumber, paid, false) { Id = cashId });
+            Purchase? saved = null;
+            CashEntry? recordedPayment = null;
+            if (SaveToDatabase(store => (saved, recordedPayment) = store.InsertPurchase(purchase, registeredAt)) is { } issue) return issue;
+            saved ??= purchase with
+            {
+                VoucherNumber = NextVoucherNumber(VoucherStem("P", registeredAt), purchases.Select(row => row.DisplayNumber))
+            };
+            savedNumber = saved.Number;
+            purchases.Add(saved);
+            if (paid > 0)
+                cashEntries.Add(recordedPayment ?? NumberLocalCash(new CashEntry(registeredAt.Date, name, saved.Number, paid, false), registeredAt));
             return null;
         }
 
@@ -256,15 +262,16 @@ internal sealed partial class MainWindow
         if (dialog.ShowDialog() == true) ShowPage("매입 관리", "매입전표 저장 완료", savedNumber);
     }
 
-    private static DataGrid PurchaseTable(IEnumerable<Purchase> rows) => Table(
+    private static DataGrid PurchaseTable(IEnumerable<Purchase> rows, bool payables = false) => Table(
         rows.OrderByDescending(row => row.Date).ThenByDescending(row => row.Number, StringComparer.Ordinal).ToArray(),
-        Column("전표번호", nameof(Purchase.Number)), Column("매입일", nameof(Purchase.Date), "yyyy-MM-dd"),
+        Column("전표번호", payables ? nameof(Purchase.PayableNumber) : nameof(Purchase.DisplayNumber)),
+        Column("매입일", nameof(Purchase.Date), "yyyy-MM-dd"),
         Column("공급처", nameof(Purchase.Supplier), weight: 1.5), Column("매입액", nameof(Purchase.Total), "N0"),
         Column("지급액", nameof(Purchase.Paid), "N0"), Column("미지급금", nameof(Purchase.Balance), "N0"));
 
     private Grid PayablesPage()
     {
-        var table = PurchaseTable(purchases.Where(purchase => purchase.Balance > 0));
+        var table = PurchaseTable(purchases.Where(purchase => purchase.Balance > 0), payables: true);
         var pay = ActionButton("지급 등록", Green, () =>
         {
             if (table.SelectedItem is Purchase purchase) PayPurchase(purchase);
@@ -282,11 +289,12 @@ internal sealed partial class MainWindow
         {
             if (!TryAmount(input.Text, purchase.Balance, out var amount)) return $"지급액은 1원 이상 {Won(purchase.Balance)} 이하여야 합니다.";
             var index = purchases.IndexOf(purchase);
-            var entry = new CashEntry(Today, purchase.Supplier, purchase.Number, amount, false);
-            long? cashId = null;
-            if (SaveToDatabase(store => cashId = store.RecordCash(entry, purchase.Paid)) is { } issue) return issue;
+            var registeredAt = DateTime.Now;
+            var entry = new CashEntry(registeredAt.Date, purchase.Supplier, purchase.Number, amount, false);
+            CashEntry? saved = null;
+            if (SaveToDatabase(store => saved = store.RecordCash(entry, purchase.Paid, registeredAt)) is { } issue) return issue;
             purchases[index] = purchase with { Paid = purchase.Paid + amount };
-            cashEntries.Add(entry with { Id = cashId });
+            cashEntries.Add(saved ?? NumberLocalCash(entry, registeredAt));
             return null;
         }, ($"지급액(원) · 잔액 {Won(purchase.Balance)}", input));
         if (saved) ShowPage("미지급금 관리", "지급 등록 완료");
@@ -298,7 +306,7 @@ internal sealed partial class MainWindow
             .OrderByDescending(entry => entry.Date).ToArray();
         var name = receipt ? "입금" : "출금";
         var list = Table(rows, Column($"{name}일", nameof(CashEntry.DisplayDate)), Column("거래처", nameof(CashEntry.Customer), weight: 1.5),
-            Column("전표번호", nameof(CashEntry.Number)), Column($"{name}액", nameof(CashEntry.Amount), "N0"));
+            Column("전표번호", nameof(CashEntry.DisplayNumber)), Column($"{name}액", nameof(CashEntry.Amount), "N0"));
         return ManagementPage($"{name} 내역 · {Won(rows.Sum(entry => entry.Amount))}", list,
             ActionButton($"+ {name} 등록", Green, () => ShowPage(receipt ? "미수금 관리" : "미지급금 관리")));
     }
@@ -319,10 +327,10 @@ internal sealed partial class MainWindow
             if (customers.SelectedItem is not string customer) return;
             var customerSales = sales.Where(sale => sale.Customer == customer).ToArray();
             var customerPurchases = purchases.Where(purchase => purchase.Supplier == customer).ToArray();
-            table.ItemsSource = customerSales.Select(sale => new LedgerRow(sale.Date, "매출", sale.Number, sale.Total, Sale: sale))
-                .Concat(customerPurchases.Select(purchase => new LedgerRow(purchase.Date, "매입", purchase.Number, purchase.Total, Purchase: purchase)))
+            table.ItemsSource = customerSales.Select(sale => new LedgerRow(sale.Date, "매출", sale.DisplayNumber, sale.Total, Sale: sale))
+                .Concat(customerPurchases.Select(purchase => new LedgerRow(purchase.Date, "매입", purchase.DisplayNumber, purchase.Total, Purchase: purchase)))
                 .Concat(cashEntries.Where(entry => entry.Customer == customer)
-                    .Select(entry => new LedgerRow(entry.Date, entry.IsReceipt ? "입금" : "출금", entry.Number, entry.Amount, Cash: entry)))
+                    .Select(entry => new LedgerRow(entry.Date, entry.IsReceipt ? "입금" : "출금", entry.DisplayNumber, entry.Amount, Cash: entry)))
                 .OrderByDescending(row => row.Date).ThenBy(row => row.Kind).ToArray();
             summary.Text = $"미수금 {Won(customerSales.Sum(sale => sale.Balance))}    미지급금 {Won(customerPurchases.Sum(purchase => purchase.Balance))}";
         }
@@ -435,12 +443,43 @@ internal sealed partial class MainWindow
         return page;
     }
 
+    private static string FormatInvoiceNumber(string number, string invoicePrefix, string displayPrefix)
+    {
+        var originalPrefix = invoicePrefix + "-";
+        var suffix = number.StartsWith(originalPrefix, StringComparison.OrdinalIgnoreCase)
+            ? number[originalPrefix.Length..]
+            : number;
+        return $"{displayPrefix}-{suffix}";
+    }
+
     private static string NextInvoiceNumber(string prefix, IEnumerable<string> numbers)
     {
         var used = numbers.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var sequence = 1001 + used.Count;
         while (used.Contains($"{prefix}-{sequence}")) sequence++;
         return $"{prefix}-{sequence}";
+    }
+
+    private static string VoucherStem(string prefix, DateTime registeredAt) =>
+        prefix + "-" + registeredAt.ToString("yyMMddHHmm", CultureInfo.InvariantCulture);
+
+    private static string NextVoucherNumber(string stem, IEnumerable<string> numbers)
+    {
+        var highest = 0;
+        foreach (var number in numbers)
+        {
+            if (number == stem) highest = Math.Max(highest, 1);
+            else if (number.StartsWith(stem + "-", StringComparison.Ordinal) &&
+                     int.TryParse(number.AsSpan(stem.Length + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var sequence))
+                highest = Math.Max(highest, sequence);
+        }
+        return highest == 0 ? stem : stem + "-" + checked(highest + 1).ToString("D2", CultureInfo.InvariantCulture);
+    }
+
+    private CashEntry NumberLocalCash(CashEntry entry, DateTime registeredAt)
+    {
+        var stem = VoucherStem(entry.IsReceipt ? "I" : "O", registeredAt);
+        return entry with { VoucherNumber = NextVoucherNumber(stem, cashEntries.Select(row => row.DisplayNumber)) };
     }
 
     private static Grid ManagementPage(string title, DataGrid table, params Button[] actions)
@@ -512,6 +551,12 @@ internal sealed partial class MainWindow
     {
         [System.Text.Json.Serialization.JsonIgnore]
         public long? Id { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? VoucherNumber { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string DisplayNumber => VoucherNumber ?? (IsReceipt
+            ? FormatInvoiceNumber(Number, "S", "I")
+            : FormatInvoiceNumber(Number, "P", "O"));
         public string DisplayDate => Date?.ToString("yyyy-MM-dd") ?? "기초 잔액";
     }
 

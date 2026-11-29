@@ -9,6 +9,9 @@ namespace TradePro;
 
 internal sealed partial class MainWindow
 {
+#if TRADEPRO_BUNDLE
+    private readonly BundledPostgres bundledDatabase;
+#endif
     private static readonly string DatabaseProfileFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TradePro", "database.json");
     private DatabaseProfile? databaseProfile;
@@ -24,6 +27,9 @@ internal sealed partial class MainWindow
     private async void OpenSavedDatabase(object sender, RoutedEventArgs e)
     {
         Loaded -= OpenSavedDatabase;
+#if TRADEPRO_BUNDLE
+        var errorMessage = await ConnectDatabase(databaseProfile!, bundledDatabase.Password);
+#else
         try
         {
             if (File.Exists(DatabaseProfileFile))
@@ -44,18 +50,35 @@ internal sealed partial class MainWindow
         ApplyBackup(new Backup(1, [], [], [], [], []));
         ShowPage("대시보드");
         var errorMessage = await ConnectDatabase(databaseProfile, "1024", remember: false);
+#endif
         if (errorMessage is not null) status.Text = errorMessage;
     }
 
     private FrameworkElement DatabaseSettings()
     {
+        var panel = new StackPanel();
+        var details = Label(databaseStatus, 13, color: Slate);
+        details.TextWrapping = TextWrapping.Wrap;
+        details.TextTrimming = TextTrimming.None;
+        details.Margin = new Thickness(0, 10, 0, 0);
+        var commands = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+#if TRADEPRO_BUNDLE
+        var explanation = Label($"이 Windows 계정의 내장 PostgreSQL에 거래 데이터를 저장합니다.\n{bundledDatabase.DataDirectory}", 13, color: Slate);
+        explanation.TextWrapping = TextWrapping.Wrap;
+        panel.Children.Add(explanation);
+        var connect = ActionButton("DB 다시 연결", Blue, async () =>
+        {
+            if (databaseBusy) return;
+            var error = await ConnectDatabase(databaseProfile!, bundledDatabase.Password);
+            if (error is not null) details.Text = error;
+        });
+#else
         var profile = databaseProfile is { IsValid: true } saved ? saved : new DatabaseProfile("localhost", 5432, "trade_db", "postgres");
         var host = new TextBox { Text = profile.Host };
         var port = new TextBox { Text = profile.Port.ToString() };
         var name = new TextBox { Text = profile.Database };
         var user = new TextBox { Text = profile.Username };
         var password = new PasswordBox();
-        var panel = new StackPanel();
         var explanation = Label("기존 tradepro 전표 테이블과 입출금·거래처·상품 보조 테이블을 사용합니다. 비밀번호는 현재 세션에서만 사용합니다.", 13, color: Slate);
         explanation.TextWrapping = TextWrapping.Wrap;
         explanation.Margin = new Thickness(0, 0, 0, 12);
@@ -73,11 +96,6 @@ internal sealed partial class MainWindow
         }
         panel.Children.Add(fields);
 
-        var details = Label(databaseStatus, 13, color: Slate);
-        details.TextWrapping = TextWrapping.Wrap;
-        details.TextTrimming = TextTrimming.None;
-        details.Margin = new Thickness(0, 10, 0, 0);
-        var commands = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
         var connect = ActionButton("PostgreSQL 연결", Blue, async () =>
         {
             if (databaseBusy) return;
@@ -98,6 +116,7 @@ internal sealed partial class MainWindow
             var error = await ConnectDatabase(target, secret, remember: true);
             if (error is not null) details.Text = error;
         });
+#endif
         var reload = ActionButton("DB 데이터 새로고침", Green, async () =>
         {
             var store = database;
@@ -128,10 +147,10 @@ internal sealed partial class MainWindow
         panel.Children.Add(details);
         var card = Card("PostgreSQL 연결 설정", panel);
         card.VerticalAlignment = VerticalAlignment.Top;
-        return new ScrollViewer { Content = card, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        return card;
     }
 
-    private async Task<string?> ConnectDatabase(DatabaseProfile profile, string password, bool remember)
+    private async Task<string?> ConnectDatabase(DatabaseProfile profile, string password, bool remember = false)
     {
         databaseBusy = true;
         status.Text = databaseStatus;

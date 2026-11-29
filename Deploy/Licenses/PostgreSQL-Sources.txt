@@ -1,0 +1,14 @@
+PostgreSQL for Windows binaries and third-party notices are from the EDB distribution.
+https://www.enterprisedb.com/download-postgresql-binaries
+
+PostgreSQL source releases
+https://www.postgresql.org/ftp/source/
+
+GNU gettext 0.19.8 and GNU libiconv 1.19 source releases
+https://ftp.gnu.org/gnu/gettext/
+https://ftp.gnu.org/gnu/libiconv/
+
+MinGW-w64 winpthreads source
+https://github.com/mingw-w64/mingw-w64/tree/master/mingw-w64-libraries/winpthreads
+
+The PostgreSQL dynamic libraries are shipped as separate files in database/postgresql/bin.
